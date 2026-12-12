@@ -6,3 +6,4 @@ target_link_libraries(ue_rrc_nr_test srsue_rrc srsue_rrc_nr srsue_upper srsue_ph
 add_nr_test(ue_rrc_nr_test ue_rrc_nr_test)
 add_nr_test(ue_rrc_nr_tdd_bwp ue_rrc_nr_test --tdd-bwp)
 add_nr_test(ue_rrc_nr_tdd_grids ue_rrc_nr_test --tdd-grids)
+add_nr_test(ue_rrc_nr_n257 ue_rrc_nr_test --n257)

@@ -100,5 +100,20 @@ int main()
   TESTASSERT(!ue_state.get_pending_ack(69, ack));
   ue_state.set_pending_ack(cfg.carrier.scs, 61, resource, true);
   TESTASSERT(ue_state.get_pending_ack(69, ack) && ack.cc[0].M == 1);
+  // The shortest K1/K2 used by the 120 kHz cell is four slots. Both cross the SFN boundary here.
+  cfg.carrier.scs               = srsran_subcarrier_spacing_120kHz;
+  cfg.carrier.nof_prb           = 32;
+  cfg.pusch.scs_cfg             = cfg.carrier.scs;
+  cfg.pusch.common_time_ra[0].k = 4;
+  rx_slot.idx                   = 81917;
+  grant.freq_domain_assigment   = 66;
+  ue_state.set_ul_pending_grant(cfg, rx_slot, grant);
+  TESTASSERT(ue_state.get_ul_pending_grant(1, pusch, pid));
+  TESTASSERT(pusch.grant.nof_prb == 3 && pusch.grant.k == 4 && pid == 7);
+  TESTASSERT(slot_add(cfg.carrier.scs, 81919, tx_delay_slots(cfg.carrier.scs)) == 2);
+  TESTASSERT(8 * ta_step_sec(cfg.carrier.scs) == ta_step_sec(srsran_subcarrier_spacing_15kHz));
+  resource.k1 = 4;
+  ue_state.set_pending_ack(cfg.carrier.scs, rx_slot.idx, resource, true);
+  TESTASSERT(!ue_state.get_pending_ack(0, ack) && ue_state.get_pending_ack(1, ack));
   return SRSRAN_SUCCESS;
 }

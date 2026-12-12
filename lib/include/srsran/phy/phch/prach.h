@@ -198,6 +198,9 @@ SRSRAN_API uint32_t srsran_prach_nr_start_symbol_fr1_paired(uint32_t config_idx)
 
 SRSRAN_API const prach_nr_config_t* srsran_prach_nr_get_cfg_fr1_unpaired(uint32_t config_idx);
 
+/// Select the TDD preamble and symbol layout for the initial bandwidth part. FR2 occasions use 60 kHz reference slots.
+SRSRAN_API const prach_nr_config_t* srsran_prach_nr_get_cfg_tdd(srsran_subcarrier_spacing_t scs, uint32_t config_idx);
+
 SRSRAN_API bool srsran_prach_nr_tti_opportunity_fr1_unpaired(uint32_t config_idx, uint32_t current_tti);
 
 SRSRAN_API uint32_t srsran_prach_nr_start_symbol(uint32_t config_idx, srsran_duplex_mode_t duplex_mode);
@@ -221,14 +224,14 @@ SRSRAN_API int srsran_prach_set_cfg(srsran_prach_t* p, srsran_prach_cfg_t* cfg, 
 
 SRSRAN_API int srsran_prach_gen(srsran_prach_t* p, uint32_t seq_index, uint32_t freq_offset, cf_t* signal);
 
-/// Find the first PRACH occasion entirely within the UL symbols of this FR1 TDD slot.
+/// Find the first PRACH occasion entirely within the UL symbols of this TDD slot.
 SRSRAN_API bool srsran_prach_nr_tdd_occasion(const srsran_duplex_config_nr_t* duplex,
                                              srsran_subcarrier_spacing_t      scs,
                                              uint32_t                         config_idx,
                                              uint32_t                         slot_idx,
                                              uint32_t*                        start_symbol);
 
-/// Generate an unrestricted FR1 TDD preamble including the samples before start_symbol. Returns the length in samples.
+/// Generate an unrestricted TDD preamble including the samples before start_symbol. Returns the length in samples.
 SRSRAN_API int srsran_prach_nr_tdd_gen(const srsran_carrier_nr_t* carrier,
                                        const srsran_prach_cfg_t*  cfg,
                                        uint32_t                   slot_idx,

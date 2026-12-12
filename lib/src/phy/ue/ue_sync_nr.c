@@ -3,6 +3,7 @@
 
 #include "srsran/phy/ue/ue_sync_nr.h"
 #include "srsran/phy/utils/vector.h"
+#include <complex.h>
 
 #define UE_SYNC_NR_DEFAULT_CFO_ALPHA 0.1
 
@@ -116,7 +117,7 @@ static int ue_sync_nr_update_ssb(srsran_ue_sync_nr_t*                 q,
                                  const srsran_pbch_msg_nr_t*          pbch_msg)
 {
   srsran_mib_nr_t mib = {};
-  if (srsran_pbch_msg_nr_mib_unpack(pbch_msg, &mib) != SRSRAN_SUCCESS) {
+  if (srsran_pbch_msg_nr_mib_unpack_fr(pbch_msg, &mib, q->ssb.Lmax == 64) != SRSRAN_SUCCESS) {
     return SRSRAN_SUCCESS;
   }
 
@@ -195,15 +196,21 @@ static int ue_sync_nr_run_track(srsran_ue_sync_nr_t* q, cf_t* buffer)
   return ue_sync_nr_update_ssb(q, &measurements, &pbch_msg);
 }
 
-static int ue_sync_nr_recv(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_timestamp_t* timestamp)
+static int
+ue_sync_nr_recv(srsran_ue_sync_nr_t* q, cf_t** buffer, uint32_t offset, uint32_t length, srsran_timestamp_t* timestamp)
 {
   // Verify callback and srate are valid
-  if (q->recv_callback == NULL && !isnormal(q->srate_hz)) {
+  if (q->recv_callback == NULL || !isnormal(q->srate_hz)) {
     return SRSRAN_ERROR;
   }
 
   uint32_t buffer_offset = 0;
-  uint32_t nof_samples   = q->sf_sz;
+  uint32_t nof_samples   = length;
+  if (q->next_rf_sample_offset <= -(int32_t)length || q->next_rf_sample_offset > (int32_t)q->sf_sz) {
+    q->next_rf_sample_offset = 0;
+    q->state                 = SRSRAN_UE_SYNC_NR_STATE_FIND;
+    return SRSRAN_ERROR;
+  }
 
   if (q->next_rf_sample_offset > 0) {
     // Discard a number of samples from RF
@@ -213,7 +220,7 @@ static int ue_sync_nr_recv(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_timesta
   } else {
     // Adjust receive buffer
     buffer_offset = (uint32_t)(-q->next_rf_sample_offset);
-    nof_samples   = (uint32_t)(q->sf_sz + q->next_rf_sample_offset);
+    nof_samples   = length - buffer_offset;
   }
   q->next_rf_sample_offset = 0;
 
@@ -227,11 +234,11 @@ static int ue_sync_nr_recv(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_timesta
 
     // Initialise first offset samples to zero
     if (buffer_offset > 0) {
-      srsran_vec_cf_zero(buffer[chan], buffer_offset);
+      srsran_vec_cf_zero(buffer[chan] + offset, buffer_offset);
     }
 
     // Set to sample index
-    q->tmp_buffer[chan] = &buffer[chan][buffer_offset];
+    q->tmp_buffer[chan] = &buffer[chan][offset + buffer_offset];
   }
 
   // Receive
@@ -242,7 +249,12 @@ static int ue_sync_nr_recv(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_timesta
   // Compensate CFO
   for (uint32_t chan = 0; chan < q->nof_rx_channels; chan++) {
     if (buffer[chan] != 0 && !q->disable_cfo) {
-      srsran_vec_apply_cfo(buffer[chan], -q->cfo_hz / q->srate_hz, buffer[chan], (int)q->sf_sz);
+      cf_t* samples = buffer[chan] + offset;
+      float cfo     = -q->cfo_hz / q->srate_hz;
+      srsran_vec_apply_cfo(samples, cfo, samples, (int)length);
+      if (offset != 0 && cfo != 0) {
+        srsran_vec_sc_prod_ccc(samples, cexpf(I * 2 * M_PI * cfo * offset), samples, length);
+      }
     }
   }
 
@@ -251,8 +263,17 @@ static int ue_sync_nr_recv(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_timesta
 
 int srsran_ue_sync_nr_zerocopy(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_ue_sync_nr_outcome_t* outcome)
 {
-  // Check inputs
-  if (q == NULL || buffer == NULL || outcome == NULL) {
+  return srsran_ue_sync_nr_zerocopy_partial(q, buffer, 0, q ? q->sf_sz : 0, outcome);
+}
+
+int srsran_ue_sync_nr_zerocopy_partial(srsran_ue_sync_nr_t*         q,
+                                       cf_t**                       buffer,
+                                       uint32_t                     offset,
+                                       uint32_t                     length,
+                                       srsran_ue_sync_nr_outcome_t* outcome)
+{
+  if (q == NULL || buffer == NULL || outcome == NULL || length == 0 || length > q->sf_sz ||
+      offset > q->sf_sz - length || (length != q->sf_sz && q->state != SRSRAN_UE_SYNC_NR_STATE_TRACK)) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
@@ -262,9 +283,19 @@ int srsran_ue_sync_nr_zerocopy(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_ue_
   }
 
   // Receive
-  if (ue_sync_nr_recv(q, buffer, &outcome->timestamp) < SRSRAN_SUCCESS) {
+  if (ue_sync_nr_recv(q, buffer, offset, length, &outcome->timestamp) < SRSRAN_SUCCESS) {
     ERROR("Error receiving baseband");
     return SRSRAN_ERROR;
+  }
+
+  // A tracking measurement can span more than one receive block.
+  if (offset + length < q->sf_sz) {
+    outcome->in_sync  = true;
+    outcome->sf_idx   = q->sf_idx;
+    outcome->sfn      = q->sfn;
+    outcome->cfo_hz   = q->cfo_hz;
+    outcome->delay_us = q->avg_delay_us;
+    return SRSRAN_SUCCESS;
   }
 
   // Run FSM

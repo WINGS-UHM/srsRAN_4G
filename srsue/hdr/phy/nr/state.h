@@ -19,7 +19,11 @@ namespace nr {
 
 inline uint32_t tx_delay_slots(srsran_subcarrier_spacing_t scs)
 {
-  // The synchronizer receives one subframe at a time. Keep one additional slot for processing and TA.
+  // The 120 kHz synchronizer dispatches two slots per read. Leave another slot for processing and TA.
+  if (scs == srsran_subcarrier_spacing_120kHz) {
+    return 3;
+  }
+  // Other numerologies receive one subframe at a time.
   return scs == srsran_subcarrier_spacing_15kHz ? FDD_HARQ_DELAY_DL_MS : SRSRAN_NSLOTS_PER_SF_NR(scs) + 1;
 }
 

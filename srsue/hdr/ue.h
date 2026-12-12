@@ -16,6 +16,7 @@
 
 #include "phy/ue_phy_base.h"
 #include "srsran/common/buffer_pool.h"
+#include "srsran/interfaces/ue_nr_interfaces.h"
 #include "srsran/radio/radio.h"
 #include "srsran/srslog/srslog.h"
 #include "srsran/system/sys_metrics_processor.h"
@@ -61,6 +62,7 @@ typedef struct {
 
 typedef struct {
   srsran::rf_args_t rf;
+  nr_rf_tuning_t    nr_tuning;
   trace_args_t      trace;
   log_args_t        log;
   gui_args_t        gui;

@@ -8,6 +8,7 @@
 #include "srsran/common/phy_cfg_nr.h"
 #include "srsran/interfaces/mac_interface_types.h"
 #include <array>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -193,7 +194,15 @@ public:
   virtual void bcch_search(bool enabled) = 0;
 };
 
+/// Optional NR SA frontend frequencies. Keep the ARFCN-derived carrier for baseband processing.
+struct nr_rf_tuning_t {
+  std::optional<double> dl_freq_hz;
+  std::optional<double> ul_freq_hz;
+};
+
 struct phy_args_nr_t {
+  nr_rf_tuning_t              tuning                = {};
+  srsran_subcarrier_spacing_t ssb_min_scs           = srsran_subcarrier_spacing_15kHz;
   uint32_t               rf_channel_offset     = 0; ///< Specifies the RF channel the NR carrier shall fill
   uint32_t               nof_carriers          = 1;
   uint32_t               max_nof_prb           = 106;

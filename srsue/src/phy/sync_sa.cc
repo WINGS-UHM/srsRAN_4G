@@ -21,6 +21,7 @@ bool sync_sa::init(const args_t& args, stack_interface_phy_nr* stack_, srsran::r
 {
   stack    = stack_;
   radio    = radio_;
+  tuning   = args.tuning;
   srate_hz = args.srate_hz;
   sf_sz    = (uint32_t)std::llround(args.srate_hz / 1000.0);
 
@@ -144,6 +145,13 @@ bool sync_sa::wait_idle()
   return phy_state.is_idle();
 }
 
+void sync_sa::tune_rx(double dl_freq_hz)
+{
+  const double freq_hz = tuning.dl_freq_hz.value_or(dl_freq_hz);
+  logger.info("Tuning Rx channel 0 to %.6f MHz (DL carrier %.6f MHz)", freq_hz / 1e6, dl_freq_hz / 1e6);
+  radio->set_rx_freq(0, freq_hz);
+}
+
 cell_search::ret_t sync_sa::cell_search_run(const cell_search::cfg_t& cfg)
 {
   std::unique_lock<std::mutex> ul(rrc_mutex);
@@ -159,9 +167,7 @@ cell_search::ret_t sync_sa::cell_search_run(const cell_search::cfg_t& cfg)
 
   rrc_proc_state = PROC_SEARCH_RUNNING;
 
-  // tune radio
-  logger.info("Tuning Rx channel %d to %.2f MHz", 0, cfg.center_freq_hz / 1e6);
-  radio->set_rx_freq(0, cfg.center_freq_hz);
+  tune_rx(cfg.center_freq_hz);
 
   if (not searcher.start(cfg)) {
     logger.error("Sync: failed to start cell search");
@@ -199,11 +205,13 @@ rrc_interface_phy_nr::cell_select_result_t sync_sa::cell_select_run(const phy_in
   slots_per_sf        = SRSRAN_NSLOTS_PER_SF_NR(req.carrier.scs);
   sfn_sync_nof_trials = 0;
 
-  // tune radio
-  logger.info("Tuning Rx channel %d to %.2f MHz", 0, req.carrier.dl_center_frequency_hz / 1e6);
-  radio->set_rx_freq(0, req.carrier.dl_center_frequency_hz);
-  logger.info("Tuning Tx channel %d to %.2f MHz", 0, req.carrier.ul_center_frequency_hz / 1e6);
-  radio->set_tx_freq(0, req.carrier.ul_center_frequency_hz);
+  // Resolve each direction independently, including for TDD with external frequency converters.
+  tune_rx(req.carrier.dl_center_frequency_hz);
+  const double tx_freq_hz = tuning.ul_freq_hz.value_or(req.carrier.ul_center_frequency_hz);
+  logger.info("Tuning Tx channel 0 to %.6f MHz (UL carrier %.6f MHz)",
+              tx_freq_hz / 1e6,
+              req.carrier.ul_center_frequency_hz / 1e6);
+  radio->set_tx_freq(0, tx_freq_hz);
 
   // Configure cell
   srsran_ue_sync_nr_cfg_t cfg = {};
@@ -312,26 +320,48 @@ void sync_sa::run_state_sfn_sync()
 
 void sync_sa::run_state_cell_camping()
 {
-  // Workers from the previous subframe must submit their timed UL before the next RF read.
-  // In ZeroMQ the read can advance TX with zeros, including samples needed for timing advance.
-  if (slots_per_sf > 1) {
-    tti_semaphore.wait_all();
-  }
+  // At 120 kHz a grant can be due four slots after PDCCH, halfway through a subframe.
+  // Track the SSB once per subframe but deliver the samples to the workers in pairs of slots.
+  const bool     split    = scs == srsran_subcarrier_spacing_120kHz && slot_synchronizer.tracking();
+  const uint32_t blocks   = split ? slots_per_sf / 2 : 1;
+  const uint32_t fft_size = sf_sz / (15U * slots_per_sf);
+  uint32_t       offset   = 0;
+  for (uint32_t block = 0; block < blocks; ++block) {
+    // A ZeroMQ read advances TX with zeros. Submit the previous block's timed UL before the next read.
+    if (slots_per_sf > 1) {
+      tti_semaphore.wait_all();
+    }
 
-  // The SSB synchronizer processes one subframe. Dispatch each carrier slot to its own worker.
-  srsran::rf_buffer_t rf_buffer = {};
-  rf_buffer.set_nof_samples(sf_sz);
-  rf_buffer.set(0, rx_buffer);
-  if (not slot_synchronizer.run_camping(rf_buffer, last_rx_time)) {
-    logger.error("SYNC: detected out-of-sync... skipping subframe ...");
-    is_pending_tx_end = true;
-    return;
-  }
+    const bool     last = block + 1 == blocks;
+    const uint32_t end =
+        last ? sf_sz : srsran_symbol_offset_nr(2 * (block + 1) * SRSRAN_NSYMB_PER_SLOT_NR, scs, fft_size);
+    srsran::rf_buffer_t rf_buffer = {};
+    rf_buffer.set_nof_samples(end - offset);
+    rf_buffer.set(0, rx_buffer);
+    if (!slot_synchronizer.run_camping(rf_buffer, last_rx_time, offset)) {
+      logger.error("SYNC: detected out-of-sync... skipping subframe ...");
+      is_pending_tx_end = true;
+      return;
+    }
 
-  std::lock_guard<std::mutex> lock(dispatch_mutex);
-  const uint32_t              fft_size   = sf_sz / (15U * slots_per_sf);
-  const uint32_t              first_slot = TTI_SUB(slot_synchronizer.get_subframe_idx(), 1) * slots_per_sf;
-  for (uint32_t slot = 0; slot < slots_per_sf; ++slot) {
+    // Reacquisition needs a complete subframe. Its early FR2 TX deadlines have already passed.
+    if (!split && scs == srsran_subcarrier_spacing_120kHz) {
+      return;
+    }
+
+    // Only the last read advances the synchronizer to the next subframe.
+    std::lock_guard<std::mutex> lock(dispatch_mutex);
+    uint32_t                    sf = slot_synchronizer.get_subframe_idx();
+    dispatch_slots(last ? TTI_SUB(sf, 1) : sf, 2 * block, last ? slots_per_sf.load() : 2 * (block + 1), offset);
+    offset = end;
+  }
+}
+
+void sync_sa::dispatch_slots(uint32_t sf, uint32_t begin, uint32_t end, uint32_t sample_offset)
+{
+  const uint32_t fft_size   = sf_sz / (15U * slots_per_sf);
+  const uint32_t first_slot = sf * slots_per_sf;
+  for (uint32_t slot = begin; slot < end; ++slot) {
     tti                      = first_slot + slot;
     nr::sf_worker* nr_worker = workers.wait_worker(tti);
     if (nr_worker == nullptr) {
@@ -350,7 +380,7 @@ void sync_sa::run_state_cell_camping()
     context.tx_time.copy(last_rx_time);
     uint32_t tx_slot   = slot + tx_delay_slots(scs);
     uint32_t tx_offset = srsran_symbol_offset_nr(tx_slot * SRSRAN_NSYMB_PER_SLOT_NR, scs, fft_size);
-    context.tx_time.add(static_cast<double>(tx_offset) / srate_hz);
+    context.tx_time.add(static_cast<double>(tx_offset - sample_offset) / srate_hz);
     if (scs == srsran_subcarrier_spacing_15kHz) {
       context.tx_time.sub(ta.get_sec());
     }

@@ -49,6 +49,9 @@ SRSRAN_API bool srsran_pbch_msg_nr_is_mib(const srsran_pbch_msg_nr_t* msg);
 
 SRSRAN_API int srsran_pbch_msg_nr_mib_pack(const srsran_mib_nr_t* mib, srsran_pbch_msg_nr_t* msg);
 
+/// Interpret subCarrierSpacingCommon and the additional PBCH bits for the given frequency range.
+SRSRAN_API int srsran_pbch_msg_nr_mib_unpack_fr(const srsran_pbch_msg_nr_t* pbch_msg, srsran_mib_nr_t* mib, bool fr2);
+
 SRSRAN_API int srsran_pbch_msg_nr_mib_unpack(const srsran_pbch_msg_nr_t* pbch_msg, srsran_mib_nr_t* mib);
 
 SRSRAN_API uint32_t srsran_pbch_msg_info(const srsran_pbch_msg_nr_t* msg, char* str, uint32_t str_len);

@@ -91,6 +91,8 @@ void phy_nr_sa::init_background()
 {
   nr::sync_sa::args_t sync_args = {};
   sync_args.srate_hz            = args.srate_hz;
+  sync_args.ssb_min_scs         = args.ssb_min_scs;
+  sync_args.tuning              = args.tuning;
   sync_args.thread_priority     = args.slot_recv_thread_prio;
   if (not sync.init(sync_args, stack, radio)) {
     logger.error("Error initialising SYNC");
@@ -255,7 +257,9 @@ bool phy_nr_sa::set_config(const srsran::phy_cfg_nr_t& cfg)
 
   // Keep the RF clock fixed across BWP changes. The FFT size follows the active subcarrier spacing.
   srsran::phy_cfg_nr_t config_nr = cfg;
-  if (cfg.carrier.scs > srsran_subcarrier_spacing_60kHz ||
+  const bool           fr2       = args.ssb_min_scs == srsran_subcarrier_spacing_120kHz;
+  if (cfg.carrier.scs > srsran_subcarrier_spacing_120kHz ||
+      fr2 != (cfg.carrier.scs == srsran_subcarrier_spacing_120kHz) ||
       !srsran_carrier_nr_set_srate(&config_nr.carrier, args.srate_hz)) {
     logger.error("Cannot sample a %u PRB %s grid at %.3f MHz",
                  cfg.carrier.nof_prb,

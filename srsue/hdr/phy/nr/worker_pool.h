@@ -28,6 +28,7 @@ private:
   uint32_t                                 nr_prach_offset    = 0;
   uint32_t                                 nr_prach_symbol    = 0;
   uint32_t                                 nr_prach_slot      = 0;
+  uint32_t                                 nr_prach_t_id      = 0;
   uint32_t                                 next_tx_slot       = 0;
   uint32_t                                 sf_sz              = 0;
   srsran::phy_cfg_nr_t                     cfg{};

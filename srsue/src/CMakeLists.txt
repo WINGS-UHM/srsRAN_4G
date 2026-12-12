@@ -57,6 +57,24 @@ add_n78_invalid_config_test(ue_n78_invalid_width --rat.nr.dl_nr_arfcn=636666 --r
 add_n78_invalid_config_test(ue_n78_invalid_prbs --rat.nr.dl_nr_arfcn=636666 --rat.nr.channel_bandwidth_mhz=20 --rat.nr.nof_prb=24)
 add_n78_invalid_config_test(ue_n78_invalid_max_prbs --rat.nr.dl_nr_arfcn=636666 --rat.nr.channel_bandwidth_mhz=100 --rat.nr.max_nof_prb=52)
 
+# Check the diagnostic too, so a failure opening the radio cannot mask a missing validation.
+function(add_n257_invalid_config_test name arfcn diagnostic)
+  add_test(ue_n257_${name} srsue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq
+           --rat.eutra.nof_carriers=0 --rat.nr.nof_carriers=1 --rat.nr.bands=257 --rat.nr.dl_nr_arfcn=${arfcn} ${ARGN})
+  set_tests_properties(ue_n257_${name} PROPERTIES PASS_REGULAR_EXPRESSION "${diagnostic}" TIMEOUT 10 LABELS "srsue;nr")
+endfunction()
+add_n257_invalid_config_test(common_scs 2079163 "n257 SA requires" --rat.nr.scs=60)
+add_n257_invalid_config_test(ssb_scs 2079163 "n257 SA requires" --rat.nr.ssb_scs=240)
+add_n257_invalid_config_test(channel 2079162 "outside the n257 channel raster")
+add_n257_invalid_config_test(ssb_raster 2079163 "No matching Case D SSB" --rat.nr.ssb_nr_arfcn=2079165)
+add_n257_invalid_config_test(ssb_outside 2079163 "outside the configured n257 grid" --rat.nr.ssb_nr_arfcn=2078875)
+add_n257_invalid_config_test(width 2079163 "Invalid NR channel bandwidth" --rat.nr.channel_bandwidth_mhz=20)
+add_n257_invalid_config_test(prbs 2079163 "inconsistent rat.nr.nof_prb" --rat.nr.channel_bandwidth_mhz=50 --rat.nr.nof_prb=66)
+add_n257_invalid_config_test(rate 2079163 "cannot represent the n257 grid" --rf.srate=30.72e6)
+add_n257_invalid_config_test(dl_freq 2079163 "Invalid rf.dl_freq_Hz" --rf.dl_freq_Hz=0)
+add_n257_invalid_config_test(ul_freq 2079163 "Invalid rf.ul_freq_Hz" --rf.ul_freq_Hz=-1)
+add_n257_invalid_config_test(freq_offset 2079163 "Invalid rf.ul_freq_Hz" --rf.ul_freq_Hz=2000000 --rf.freq_offset=-2000000)
+
 # Checks that ue.conf.example is valid and it does not leak memory if RF fails
 if (ZEROMQ_FOUND)
   add_test(ue_rf_failure srsue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq)

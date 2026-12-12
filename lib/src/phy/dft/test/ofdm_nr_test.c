@@ -30,7 +30,7 @@
 static int test_grid(srsran_subcarrier_spacing_t scs, uint32_t nfft, uint32_t prbs, float offset)
 {
   // A single subcarrier gives a closed-form time-domain reference independent of the receiver.
-  const double   center_hz = 3549990000.0;
+  const double   center_hz = scs == srsran_subcarrier_spacing_120kHz ? 27999.84e6 : 3549.99e6;
   const uint32_t nre       = SRSRAN_NRE * prbs;
   const uint32_t slots     = 1U << scs;
   const uint32_t rate      = nfft * 15000U * slots;
@@ -145,8 +145,30 @@ static int test_fr1_bandwidths(void)
   return SRSRAN_SUCCESS;
 }
 
+static int test_fr2_bandwidths(void)
+{
+  const uint32_t                    widths[] = {50, 100, 200, 400};
+  const uint32_t                    prbs[]   = {32, 66, 132, 264};
+  const srsran_subcarrier_spacing_t scs      = srsran_subcarrier_spacing_120kHz;
+  for (uint32_t i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+    TESTASSERT(srsran_fr2_nof_prb(widths[i], scs) == prbs[i]);
+    TESTASSERT(srsran_fr2_bandwidth_mhz(prbs[i], scs) == widths[i]);
+    TESTASSERT(srsran_min_symbol_sz_rb(prbs[i]) == (512U << i));
+    // Check all eight slots, including the two different CP lengths and the phase at the carrier frequency.
+    TESTASSERT(test_grid(scs, 512U << i, prbs[i], 0) == SRSRAN_SUCCESS);
+  }
+  TESTASSERT(srsran_fr2_nof_prb(50, srsran_subcarrier_spacing_60kHz) == 66);
+  TESTASSERT(srsran_fr2_nof_prb(400, srsran_subcarrier_spacing_60kHz) == 0);
+  TESTASSERT(srsran_fr2_bandwidth_mhz(0, srsran_subcarrier_spacing_60kHz) == 0);
+  TESTASSERT(srsran_fr2_nof_prb(50, srsran_subcarrier_spacing_30kHz) == 0);
+  TESTASSERT(srsran_fr2_nof_prb(20, scs) == 0);
+  TESTASSERT(srsran_fr2_bandwidth_mhz(51, scs) == 0);
+  return SRSRAN_SUCCESS;
+}
+
 int main(void)
 {
+  TESTASSERT(test_fr2_bandwidths() == SRSRAN_SUCCESS);
   TESTASSERT(test_fr1_bandwidths() == SRSRAN_SUCCESS);
   TESTASSERT(test_grid(srsran_subcarrier_spacing_15kHz, 1536, 106, 0) == SRSRAN_SUCCESS);
   TESTASSERT(test_grid(srsran_subcarrier_spacing_30kHz, 768, 51, 0) == SRSRAN_SUCCESS);

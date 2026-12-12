@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <boost/program_options.hpp>
 #include <boost/program_options/parsers.hpp>
+#include <cmath>
 #include <csignal>
 #include <iostream>
 #include <pthread.h>
@@ -51,27 +52,38 @@ static std::atomic<bool> running        = {true};
 string config_file;
 
 // Validate the initial grid before opening the radio. RRC may later select another BWP at the same sample rate.
-static bool validate_n78_sa(const all_args_t& args)
+static bool validate_tdd_sa(const all_args_t& args, uint16_t band)
 {
-  const auto& nr = args.stack.rrc_nr;
-  if (nr.scs > srsran_subcarrier_spacing_30kHz || nr.ssb_scs != srsran_subcarrier_spacing_30kHz) {
+  const auto& nr  = args.stack.rrc_nr;
+  const bool  fr2 = band == 257;
+  if (fr2 && (nr.scs != srsran_subcarrier_spacing_120kHz || nr.ssb_scs != srsran_subcarrier_spacing_120kHz)) {
+    cout << "n257 SA requires a 120 kHz Case D SSB and 120 kHz common SCS." << endl;
+    return false;
+  }
+  if (!fr2 && (nr.scs > srsran_subcarrier_spacing_30kHz || nr.ssb_scs != srsran_subcarrier_spacing_30kHz)) {
     cout << "n78 requires a 30 kHz SSB and 15 or 30 kHz common SCS. A 60 kHz data BWP is selected by RRC." << endl;
     return false;
   }
-  // TS 38.101-1 Table 5.3.5-1.
-  const uint32_t width = srsran_fr1_bandwidth_mhz(nr.nof_prb, nr.scs);
+  // TS 38.101-1 and 38.101-2, Table 5.3.5-1.
+  const uint32_t width =
+      fr2 ? srsran_fr2_bandwidth_mhz(nr.nof_prb, nr.scs) : srsran_fr1_bandwidth_mhz(nr.nof_prb, nr.scs);
   if (width < 10 || width == 35 || width == 45 || nr.nof_prb > args.phy.nr_max_nof_prb ||
       args.phy.nr_max_nof_prb > SRSRAN_MAX_PRB_NR) {
-    cout << "Unsupported n78 initial bandwidth. Check channel_bandwidth_mhz, nof_prb, max_nof_prb and scs." << endl;
+    cout << "Unsupported n" << band << " initial bandwidth. Check channel_bandwidth_mhz, nof_prb, max_nof_prb and scs."
+         << endl;
     return false;
   }
 
   srsran::srsran_band_helper bands;
-  const auto                 raster   = nr.scs == srsran_subcarrier_spacing_30kHz ? srsran::srsran_band_helper::KHZ_30
-                                                                                  : srsran::srsran_band_helper::KHZ_15;
-  auto                       possible = bands.get_bands_nr(nr.dl_nr_arfcn, raster);
-  if (std::find(possible.begin(), possible.end(), 78) == possible.end()) {
-    cout << "DL ARFCN " << nr.dl_nr_arfcn << " is outside the n78 channel raster for this SCS." << endl;
+  auto                       raster = srsran::srsran_band_helper::KHZ_15;
+  if (fr2) {
+    raster = srsran::srsran_band_helper::KHZ_120;
+  } else if (nr.scs == srsran_subcarrier_spacing_30kHz) {
+    raster = srsran::srsran_band_helper::KHZ_30;
+  }
+  auto possible = bands.get_bands_nr(nr.dl_nr_arfcn, raster);
+  if (std::find(possible.begin(), possible.end(), band) == possible.end()) {
+    cout << "DL ARFCN " << nr.dl_nr_arfcn << " is outside the n" << band << " channel raster for this SCS." << endl;
     return false;
   }
   const double occupied = nr.nof_prb * SRSRAN_NRE * SRSRAN_SUBC_SPACING_NR(nr.scs);
@@ -79,7 +91,24 @@ static bool validate_n78_sa(const all_args_t& args)
     const double ssb_bw = SRSRAN_SSB_BW_SUBC * SRSRAN_SUBC_SPACING_NR(nr.ssb_scs);
     const double offset = bands.nr_arfcn_to_freq(nr.ssb_nr_arfcn) - bands.nr_arfcn_to_freq(nr.dl_nr_arfcn);
     if (2 * std::abs(offset) + ssb_bw > occupied) {
-      cout << "SSB ARFCN " << nr.ssb_nr_arfcn << " falls outside the configured n78 grid." << endl;
+      cout << "SSB ARFCN " << nr.ssb_nr_arfcn << " falls outside the configured n" << band << " grid." << endl;
+      return false;
+    }
+  }
+
+  if (fr2) {
+    // A 50 MHz grid can contain only one complete Case D block on the 17.28 MHz raster.
+    const double margin = (occupied - SRSRAN_SSB_BW_SUBC * SRSRAN_SUBC_SPACING_NR(nr.ssb_scs)) / 2;
+    const double center = bands.nr_arfcn_to_freq(nr.dl_nr_arfcn);
+    auto         ssb    = bands.get_sync_raster(band, nr.ssb_scs);
+    for (; !ssb.end(); ssb.next()) {
+      if (ssb.in_band() && std::abs(ssb.get_frequency() - center) <= margin &&
+          (nr.ssb_nr_arfcn == 0 || bands.freq_to_nr_arfcn(ssb.get_frequency()) == nr.ssb_nr_arfcn)) {
+        break;
+      }
+    }
+    if (ssb.end()) {
+      cout << "No matching Case D SSB on the n257 synchronization raster inside the configured grid." << endl;
       return false;
     }
   }
@@ -87,7 +116,8 @@ static bool validate_n78_sa(const all_args_t& args)
   int fft_size = srsran_symbol_sz_from_srate(args.rf.srate_hz, nr.scs);
   if (args.rf.srate_hz < occupied || fft_size <= 0 || fft_size > 8192 ||
       srsran_symbol_sz_from_srate(args.rf.srate_hz, nr.ssb_scs) <= 0) {
-    cout << "RF sample rate " << args.rf.srate_hz / 1e6 << " MHz cannot represent the n78 grid and SSB." << endl;
+    cout << "RF sample rate " << args.rf.srate_hz / 1e6 << " MHz cannot represent the n" << band << " grid and SSB."
+         << endl;
     return false;
   }
   return true;
@@ -113,6 +143,8 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     ("ue.phy", bpo::value<string>(&args->phy.type)->default_value("lte"), "Type of the PHY [lte]")
 
     ("rf.srate",        bpo::value<double>(&args->rf.srate_hz)->default_value(0.0),          "Force Tx and Rx sampling rate in Hz")
+    ("rf.dl_freq_Hz",   bpo::value<double>(),                                               "NR SA downlink RF frequency override in Hz (UE receive)")
+    ("rf.ul_freq_Hz",   bpo::value<double>(),                                               "NR SA uplink RF frequency override in Hz (UE transmit)")
     ("rf.freq_offset",  bpo::value<float>(&args->rf.freq_offset)->default_value(0),          "(optional) Frequency offset")
     ("rf.rx_gain",      bpo::value<float>(&args->rf.rx_gain)->default_value(-1),             "Front-end receiver gain")
     ("rf.tx_gain",      bpo::value<float>(&args->rf.tx_gain)->default_value(-1),             "Front-end transmitter gain (all channels)")
@@ -166,7 +198,7 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     ("rat.nr.max_nof_prb",  bpo::value<uint32_t>(&args->phy.nr_max_nof_prb)->default_value(52),                   "Maximum NR carrier bandwidth in PRB")
     ("rat.nr.dl_nr_arfcn",  bpo::value<uint32_t>(&args->stack.rrc_nr.dl_nr_arfcn)->default_value(368500),         "DL ARFCN of NR cell")
     ("rat.nr.ssb_nr_arfcn", bpo::value<uint32_t>(&args->stack.rrc_nr.ssb_nr_arfcn)->default_value(368410),        "SSB ARFCN of NR cell")
-    ("rat.nr.channel_bandwidth_mhz", bpo::value<uint32_t>(&nr_bandwidth_mhz),                                    "NR FR1 channel bandwidth in MHz (alternative to nof_prb)")
+    ("rat.nr.channel_bandwidth_mhz", bpo::value<uint32_t>(&nr_bandwidth_mhz),                                    "NR channel bandwidth in MHz (alternative to nof_prb)")
     ("rat.nr.nof_prb",      bpo::value<uint32_t>(&args->stack.rrc_nr.nof_prb)->default_value(52),                 "Actual NR carrier bandwidth in PRB")
     ("rat.nr.scs",          bpo::value<string>(&scs_khz)->default_value("15"),                                    "Initial common subcarrier spacing in kHz")
     ("rat.nr.ssb_scs",      bpo::value<string>(&ssb_scs_khz)->default_value("15"),                                "SSB subcarrier spacing in kHz")
@@ -687,14 +719,36 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
   auto&      nr  = args->stack.rrc_nr;
   const bool sa  = args->phy.nof_lte_carriers == 0 && args->phy.nof_nr_carriers > 0;
   const bool n78 = sa && nr.supported_bands_nr_str == "78";
-  if (n78) {
+  const bool n257 = sa && nr.supported_bands_nr_str == "257";
+  for (const std::string key : {"rf.dl_freq_Hz", "rf.ul_freq_Hz"}) {
+    if (!vm.count(key)) {
+      continue;
+    }
+    if (!sa) {
+      cout << key << " is only supported in NR standalone mode." << endl;
+      return SRSRAN_ERROR;
+    }
+    const double freq_hz  = vm[key].as<double>();
+    const double tuned_hz = freq_hz + args->rf.freq_offset;
+    if (!std::isfinite(freq_hz) || freq_hz <= 0 || !std::isfinite(tuned_hz) || tuned_hz <= 0) {
+      cout << "Invalid " << key << ". The RF frequency must be finite and positive before and after freq_offset."
+           << endl;
+      return SRSRAN_ERROR;
+    }
+    auto& override_hz = key == "rf.dl_freq_Hz" ? args->nr_tuning.dl_freq_hz : args->nr_tuning.ul_freq_hz;
+    override_hz       = freq_hz;
+  }
+
+  if (n78 || n257) {
     if (vm["rat.nr.ssb_scs"].defaulted()) {
-      ssb_scs_khz = "30";
+      ssb_scs_khz = n257 ? "120" : "30";
     }
     if (vm["rat.nr.ssb_nr_arfcn"].defaulted()) {
       nr.ssb_nr_arfcn = 0; // Search the synchronization raster within the configured carrier.
     }
-    if (vm["rat.nr.scs"].defaulted()) {
+    if (n257 && vm["rat.nr.scs"].defaulted()) {
+      scs_khz = "120";
+    } else if (vm["rat.nr.scs"].defaulted()) {
       // Respect existing PRB configurations where 15 kHz is valid. A bandwidth in MHz defaults to 30 kHz.
       uint32_t width_15 = srsran_fr1_bandwidth_mhz(nr.nof_prb, srsran_subcarrier_spacing_15kHz);
       if (width_15 == 0 || (nr_bandwidth_mhz && (vm["rat.nr.nof_prb"].defaulted() || width_15 != nr_bandwidth_mhz))) {
@@ -710,22 +764,25 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     return SRSRAN_ERROR;
   }
 
+  if (n257 && !vm.count("rat.nr.channel_bandwidth_mhz") && vm["rat.nr.nof_prb"].defaulted()) {
+    nr.nof_prb = srsran_fr2_nof_prb(50, nr.scs);
+  }
   if (vm.count("rat.nr.channel_bandwidth_mhz")) {
-    uint32_t prb = srsran_fr1_nof_prb(nr_bandwidth_mhz, nr.scs);
+    uint32_t prb = n257 ? srsran_fr2_nof_prb(nr_bandwidth_mhz, nr.scs) : srsran_fr1_nof_prb(nr_bandwidth_mhz, nr.scs);
     if (!prb || (!vm["rat.nr.nof_prb"].defaulted() && nr.nof_prb != prb)) {
       cout << "Invalid NR channel bandwidth or inconsistent rat.nr.nof_prb for the configured SCS." << endl;
       return SRSRAN_ERROR;
     }
     nr.nof_prb = prb;
   }
-  if (n78 && vm["rf.srate"].defaulted() && nr.nof_prb <= SRSRAN_MAX_PRB_NR) {
+  if ((n78 || n257) && vm["rf.srate"].defaulted() && nr.nof_prb <= SRSRAN_MAX_PRB_NR) {
     // A 15.36 Msps floor gives integral PRACH prefixes even on the smallest n78 channel.
     args->rf.srate_hz = std::max(15360000U, srsran_min_symbol_sz_rb(nr.nof_prb) * SRSRAN_SUBC_SPACING_NR(nr.scs));
   }
   if (sa && vm["rat.nr.max_nof_prb"].defaulted()) {
     args->phy.nr_max_nof_prb = std::max(args->phy.nr_max_nof_prb, nr.nof_prb);
   }
-  if (n78 && !validate_n78_sa(*args)) {
+  if ((n78 || n257) && !validate_tdd_sa(*args, n257 ? 257 : 78)) {
     return SRSRAN_ERROR;
   }
 

@@ -1594,8 +1594,14 @@ bool make_phy_carrier_cfg(const freq_info_dl_s& asn1_freq_info_dl, srsran_carrie
   // As the carrier structure requires parameters from different objects, set fields separately
   srsran::srsran_band_helper bands;
   out_carrier_nr->ssb_center_freq_hz     = bands.nr_arfcn_to_freq(absolute_frequency_ssb);
-  out_carrier_nr->dl_center_frequency_hz = bands.get_center_freq_from_abs_freq_point_a(
-      asn1_freq_info_dl.scs_specific_carrier_list[0].carrier_bw, asn1_freq_info_dl.absolute_freq_point_a);
+  const auto& grid                       = asn1_freq_info_dl.scs_specific_carrier_list[0];
+  if (scs == srsran_subcarrier_spacing_120kHz) {
+    out_carrier_nr->dl_center_frequency_hz = bands.get_center_freq_from_abs_freq_point_a(
+        grid.carrier_bw, asn1_freq_info_dl.absolute_freq_point_a, scs, grid.offset_to_carrier);
+  } else {
+    out_carrier_nr->dl_center_frequency_hz =
+        bands.get_center_freq_from_abs_freq_point_a(grid.carrier_bw, asn1_freq_info_dl.absolute_freq_point_a);
+  }
   out_carrier_nr->ul_center_frequency_hz = out_carrier_nr->dl_center_frequency_hz; // needs to be updated for FDD
   out_carrier_nr->offset_to_carrier      = asn1_freq_info_dl.scs_specific_carrier_list[0].offset_to_carrier;
   out_carrier_nr->nof_prb                = asn1_freq_info_dl.scs_specific_carrier_list[0].carrier_bw;
@@ -2089,16 +2095,23 @@ bool make_phy_tdd_bwp(const serving_cell_cfg_common_sib_s& cell,
 {
   // The UE processes one shared TDD grid. Extended CP and asymmetric BWPs need a different grid on each link.
   if (!carrier || !cell.ul_cfg_common_present || dl.cp_present || ul.cp_present ||
-      dl.subcarrier_spacing.value > subcarrier_spacing_opts::khz60 || dl.subcarrier_spacing != ul.subcarrier_spacing ||
+      dl.subcarrier_spacing.value > subcarrier_spacing_opts::khz120 || dl.subcarrier_spacing != ul.subcarrier_spacing ||
       dl.location_and_bw != ul.location_and_bw ||
       dl.location_and_bw >= SRSRAN_MAX_PRB_NR * (SRSRAN_MAX_PRB_NR + 1) / 2 || !cell.tdd_ul_dl_cfg_common_present ||
       cell.tdd_ul_dl_cfg_common.ref_subcarrier_spacing.value > dl.subcarrier_spacing.value) {
     return false;
   }
 
+  // Case D currently uses one 120 kHz grid for common and dedicated channels.
+  const auto initial_scs = cell.dl_cfg_common.init_dl_bwp.generic_params.subcarrier_spacing;
+  if ((initial_scs == subcarrier_spacing_opts::khz120 || dl.subcarrier_spacing == subcarrier_spacing_opts::khz120) &&
+      (initial_scs != dl.subcarrier_spacing || cell.tdd_ul_dl_cfg_common.ref_subcarrier_spacing != initial_scs)) {
+    return false;
+  }
+
   const auto& dl_carriers = cell.dl_cfg_common.freq_info_dl.scs_specific_carrier_list;
   const auto& ul_carriers = cell.ul_cfg_common.freq_info_ul.scs_specific_carrier_list;
-  const auto* initial = find_scs_carrier(dl_carriers, cell.dl_cfg_common.init_dl_bwp.generic_params.subcarrier_spacing);
+  const auto* initial     = find_scs_carrier(dl_carriers, initial_scs);
   const auto* active  = find_scs_carrier(dl_carriers, dl.subcarrier_spacing);
   const auto* uplink  = find_scs_carrier(ul_carriers, ul.subcarrier_spacing);
   if (!initial || !active || !uplink || active->offset_to_carrier != uplink->offset_to_carrier) {
@@ -2142,8 +2155,14 @@ void fill_phy_carrier_cfg(const asn1::rrc_nr::serving_cell_cfg_common_sib_s& ser
 
   auto&                      freq_info_ul = serv_cell_cfg.ul_cfg_common.freq_info_ul;
   srsran::srsran_band_helper bands;
-  out_carrier_nr->ul_center_frequency_hz = bands.get_center_freq_from_abs_freq_point_a(
-      freq_info_ul.scs_specific_carrier_list[0].carrier_bw, freq_info_ul.absolute_freq_point_a);
+  const auto&                grid = freq_info_ul.scs_specific_carrier_list[0];
+  if (out_carrier_nr->scs == srsran_subcarrier_spacing_120kHz) {
+    out_carrier_nr->ul_center_frequency_hz = bands.get_center_freq_from_abs_freq_point_a(
+        grid.carrier_bw, freq_info_ul.absolute_freq_point_a, out_carrier_nr->scs, grid.offset_to_carrier);
+  } else {
+    out_carrier_nr->ul_center_frequency_hz =
+        bands.get_center_freq_from_abs_freq_point_a(grid.carrier_bw, freq_info_ul.absolute_freq_point_a);
+  }
 }
 
 void fill_phy_ssb_cfg(const asn1::rrc_nr::serving_cell_cfg_common_sib_s& serv_cell_cfg,

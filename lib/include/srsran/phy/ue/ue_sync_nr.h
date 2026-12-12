@@ -124,6 +124,14 @@ SRSRAN_API int srsran_ue_sync_nr_set_cfg(srsran_ue_sync_nr_t* q, const srsran_ue
  */
 SRSRAN_API int srsran_ue_sync_nr_zerocopy(srsran_ue_sync_nr_t* q, cf_t** buffer, srsran_ue_sync_nr_outcome_t* outcome);
 
+/// Receive a contiguous part of a tracked subframe into the full subframe buffer. The last part runs SSB tracking
+/// and advances the subframe counter. The timestamp refers to the first sample of this part.
+SRSRAN_API int srsran_ue_sync_nr_zerocopy_partial(srsran_ue_sync_nr_t*         q,
+                                                  cf_t**                       buffer,
+                                                  uint32_t                     offset,
+                                                  uint32_t                     length,
+                                                  srsran_ue_sync_nr_outcome_t* outcome);
+
 /**
  * @brief Feedback Channel State Information from Tracking Reference Signals into a UE synchronization object
  * @param q NR UE synchronization object

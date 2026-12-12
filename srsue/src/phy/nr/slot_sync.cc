@@ -94,9 +94,10 @@ int slot_sync::recv_callback(srsran::rf_buffer_t& data, srsran_timestamp_t* rx_t
   // Save RF timestamp for the stack
   stack_tti_ts_new = rf_timestamp.get(0);
 
-  // Run stack if the sync state is not in camping
-  logger.debug("run_stack_tti: from recv");
-  run_stack_tti();
+  // MAC timers advance in milliseconds even when a subframe requires several RF reads.
+  if (advance_stack) {
+    run_stack_tti();
+  }
 
   logger.debug("SYNC:  received %d samples from radio", data.get_nof_samples());
 
@@ -121,12 +122,16 @@ bool slot_sync::run_sfn_sync(cf_t* buffer)
   return outcome.in_sync;
 }
 
-bool slot_sync::run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t& timestamp)
+bool slot_sync::run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t& timestamp, uint32_t offset)
 {
   // Run UE SYNC process using an external baseband buffer
   srsran_ue_sync_nr_outcome_t outcome = {};
   ue_sync_nr.ssb.cfg.periodicity_ms   = ssb_periodicity_ms.load();
-  if (srsran_ue_sync_nr_zerocopy(&ue_sync_nr, buffer.to_cf_t(), &outcome) < SRSRAN_SUCCESS) {
+  advance_stack                       = offset == 0;
+  int ret =
+      srsran_ue_sync_nr_zerocopy_partial(&ue_sync_nr, buffer.to_cf_t(), offset, buffer.get_nof_samples(), &outcome);
+  advance_stack = true;
+  if (ret < SRSRAN_SUCCESS) {
     logger.error("SYNC: error in zerocopy");
     return false;
   }

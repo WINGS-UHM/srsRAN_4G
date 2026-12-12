@@ -598,6 +598,10 @@ SRSRAN_API uint32_t srsran_min_symbol_sz_rb(uint32_t nof_prb);
 SRSRAN_API uint32_t srsran_fr1_nof_prb(uint32_t bandwidth_mhz, srsran_subcarrier_spacing_t scs);
 SRSRAN_API uint32_t srsran_fr1_bandwidth_mhz(uint32_t nof_prb, srsran_subcarrier_spacing_t scs);
 
+/// FR2 transmission bandwidth configuration (TS 38.104 Table 5.3.2-2). Zero indicates an unknown combination.
+SRSRAN_API uint32_t srsran_fr2_nof_prb(uint32_t bandwidth_mhz, srsran_subcarrier_spacing_t scs);
+SRSRAN_API uint32_t srsran_fr2_bandwidth_mhz(uint32_t nof_prb, srsran_subcarrier_spacing_t scs);
+
 /// Return the FFT size used by the active NR grid, or zero if the grid does not fit.
 SRSRAN_API uint32_t srsran_carrier_nr_fft_size(const srsran_carrier_nr_t* carrier);
 
@@ -607,7 +611,7 @@ SRSRAN_API bool srsran_carrier_nr_set_srate(srsran_carrier_nr_t* carrier, double
 /// Normal CP symbol start relative to the subframe, in samples. Symbol zero starts at the first CP.
 SRSRAN_API uint32_t srsran_symbol_offset_nr(uint32_t symbol, srsran_subcarrier_spacing_t scs, uint32_t fft_size);
 
-/// Length of a normal CP slot in samples. At 60 kHz consecutive slots have different lengths.
+/// Length of a normal CP slot in samples. At 60 and 120 kHz the slot length varies within each subframe.
 SRSRAN_API uint32_t srsran_slot_len_nr(uint32_t slot, srsran_subcarrier_spacing_t scs, uint32_t fft_size);
 
 /// Number of consecutive uplink symbols at the end of the given slot.

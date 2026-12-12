@@ -38,7 +38,8 @@ public:
 
   int  recv_callback(srsran::rf_buffer_t& rf_buffer, srsran_timestamp_t* timestamp);
   bool run_sfn_sync(cf_t* buffer);
-  bool run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t& timestamp);
+  bool run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t& timestamp, uint32_t offset = 0);
+  bool tracking() const { return ue_sync_nr.state == SRSRAN_UE_SYNC_NR_STATE_TRACK; }
   void run_stack_tti();
 
   uint32_t get_subframe_idx() const;
@@ -54,6 +55,7 @@ private:
   srsran_ue_sync_nr_t          ue_sync_nr          = {};
   srsran_timestamp_t           stack_tti_ts_new    = {};
   srsran_timestamp_t           stack_tti_ts        = {};
+  bool                         advance_stack       = true;
   bool                         forced_rx_time_init = true; // Rx time sync after first receive from radio
   uint32_t                     sf_idx              = 0;
 };

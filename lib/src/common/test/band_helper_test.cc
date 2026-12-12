@@ -87,9 +87,61 @@ int bands_test_nr()
   return SRSRAN_SUCCESS;
 }
 
+static int test_n257()
+{
+  using helper = srsran::srsran_band_helper;
+  helper         bands;
+  constexpr auto scs = srsran_subcarrier_spacing_120kHz;
+  TESTASSERT(bands.get_duplex_mode(257) == SRSRAN_DUPLEX_MODE_TDD);
+  TESTASSERT(bands.get_ssb_pattern(257, scs) == SRSRAN_SSB_PATTERN_D);
+  TESTASSERT(bands.get_ssb_scs(257) == scs);
+  TESTASSERT(bands.get_band_from_dl_freq_Hz(27999.84e6) == 257);
+  TESTASSERT(bands.get_band_from_dl_arfcn(2079163) == 257);
+  TESTASSERT(bands.get_ul_arfcn_from_dl_arfcn(2079163) == 2079163);
+  TESTASSERT(bands.nr_arfcn_to_freq(2079163) == 27999.84e6);
+  TESTASSERT(bands.freq_to_nr_arfcn(27999.84e6) == 2079163);
+  TESTASSERT(bands.get_bands_nr(2079162, helper::KHZ_120).empty());
+  for (uint32_t prb : {32U, 66U, 132U, 264U}) {
+    const uint32_t point_a = 2079163 - prb * 12;
+    TESTASSERT(bands.get_center_freq_from_abs_freq_point_a(prb, point_a, scs) == 27999.84e6);
+    TESTASSERT(bands.get_center_freq_from_abs_freq_point_a(prb - 4, point_a, scs, 2) == 27999.84e6);
+    TESTASSERT(bands.get_abs_freq_point_a_from_center_freq(prb, 27999.84e6, scs) == bands.nr_arfcn_to_freq(point_a));
+  }
+  for (uint32_t arfcn : {2054167U, 2079163U, 2104165U}) {
+    auto matching = bands.get_bands_nr(arfcn, helper::KHZ_120);
+    TESTASSERT(!matching.empty() && matching.front() == 257);
+  }
+  auto     raster = bands.get_sync_raster(257, scs);
+  uint32_t count  = 0;
+  for (; !raster.end(); raster.next()) {
+    if (!raster.in_band()) {
+      continue;
+    }
+    TESTASSERT(raster.get_gscn() == 22388 + count);
+    TESTASSERT(raster.get_frequency() == 26531.04e6 + count * 17.28e6);
+    ++count;
+  }
+  TESTASSERT(count == 171);
+
+  // At 50 MHz the SSB spans RBs 6 to 25. Table 13-8 row 1 starts four RBs earlier.
+  TESTASSERT(bands.get_abs_freq_ssb_arfcn(257, scs, 2078779, 4) == 2079163);
+  srsran_coreset_t coreset = {};
+  TESTASSERT(srsran_coreset0_ssb_offset(1, scs, scs) == 4);
+  TESTASSERT(srsran_coreset0_ssb_offset(4, scs, scs) < 0);
+  TESTASSERT(srsran_coreset_zero(1, 14399999, scs, scs, 0, &coreset) < 0);
+  TESTASSERT(srsran_coreset_zero(1, 23040000, scs, scs, 1, &coreset) == SRSRAN_SUCCESS);
+  TESTASSERT(coreset.offset_rb == 2 && coreset.duration == 2 && srsran_coreset_get_bw(&coreset) == 24);
+  TESTASSERT(srsran_coreset_zero(1, 23040000, scs, scs, 2, &coreset) < 0);
+  TESTASSERT(srsran_coreset_zero(1, 23040000, scs, scs, 4, &coreset) < 0);
+  TESTASSERT(srsran_coreset_zero(1, 34560000, scs, scs, 3, &coreset) == SRSRAN_SUCCESS);
+  TESTASSERT(coreset.offset_rb == 0 && srsran_coreset_get_bw(&coreset) == 48);
+  return SRSRAN_SUCCESS;
+}
+
 int main(int argc, char** argv)
 {
   TESTASSERT(bands_test_nr() == SRSRAN_SUCCESS);
+  TESTASSERT(test_n257() == SRSRAN_SUCCESS);
 
   return SRSRAN_SUCCESS;
 }

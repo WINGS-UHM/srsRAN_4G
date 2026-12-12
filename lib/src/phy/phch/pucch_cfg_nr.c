@@ -142,22 +142,26 @@ static int pucch_nr_cfg_format4_resource_valid(const srsran_pucch_nr_resource_t*
 
 int srsran_pucch_nr_cfg_resource_valid(const srsran_pucch_nr_resource_t* resource)
 {
+  return srsran_pucch_nr_cfg_resource_valid_bwp(resource, SRSRAN_MAX_PRB_NR);
+}
+
+int srsran_pucch_nr_cfg_resource_valid_bwp(const srsran_pucch_nr_resource_t* resource, uint32_t nof_prb)
+{
   // Check pointer
   if (resource == NULL) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (resource->starting_prb > SRSRAN_MAX_NRE_NR - 1) {
+  // PRB indices span the BWP. A common PUCCH can hop to its last PRB even on a 264-PRB carrier.
+  if (nof_prb > SRSRAN_MAX_PRB_NR || resource->starting_prb >= nof_prb ||
+      (resource->intra_slot_hopping && resource->second_hop_prb >= nof_prb) ||
+      (resource->format == SRSRAN_PUCCH_NR_FORMAT_2 && resource->nof_prb > nof_prb - resource->starting_prb)) {
     return SRSRAN_ERROR;
   }
 
   // Frequency hopping is only possible with Format 0 and 1
   if (resource->intra_slot_hopping && resource->format > SRSRAN_PUCCH_NR_FORMAT_1) {
     ERROR("Intra-slot hopping is not implemented");
-    return SRSRAN_ERROR;
-  }
-
-  if (resource->second_hop_prb > SRSRAN_MAX_NRE_NR - 1) {
     return SRSRAN_ERROR;
   }
 

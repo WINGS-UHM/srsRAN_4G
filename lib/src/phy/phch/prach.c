@@ -751,22 +751,43 @@ static const prach_nr_waveform_t prach_nr_waveforms[] = {[SRSRAN_PRACH_NR_0]    
                                                          [SRSRAN_PRACH_NR_A2_B2] = {576, 4, 360},
                                                          [SRSRAN_PRACH_NR_A3_B3] = {864, 6, 504}};
 
+const prach_nr_config_t* srsran_prach_nr_get_cfg_tdd(srsran_subcarrier_spacing_t scs, uint32_t config_idx)
+{
+  if (scs == srsran_subcarrier_spacing_120kHz) {
+    if (config_idx >= sizeof(prach_nr_cfg_fr2_unpaired) / sizeof(prach_nr_cfg_fr2_unpaired[0]) ||
+        prach_nr_cfg_fr2_unpaired[config_idx].cfg.x == 0) {
+      return NULL;
+    }
+    return &prach_nr_cfg_fr2_unpaired[config_idx].cfg;
+  }
+  if ((uint32_t)scs > srsran_subcarrier_spacing_30kHz || config_idx >= PRACH_NR_CFG_FR1_UNPAIRED_NOF_CFG) {
+    return NULL;
+  }
+  return srsran_prach_nr_get_cfg_fr1_unpaired(config_idx);
+}
+
 bool srsran_prach_nr_tdd_occasion(const srsran_duplex_config_nr_t* duplex,
                                   srsran_subcarrier_spacing_t      scs,
                                   uint32_t                         config_idx,
                                   uint32_t                         slot_idx,
                                   uint32_t*                        start_symbol)
 {
-  if (duplex == NULL || duplex->mode != SRSRAN_DUPLEX_MODE_TDD || (uint32_t)scs > srsran_subcarrier_spacing_30kHz ||
-      start_symbol == NULL || config_idx >= PRACH_NR_CFG_FR1_UNPAIRED_NOF_CFG) {
+  const prach_nr_config_t* row = srsran_prach_nr_get_cfg_tdd(scs, config_idx);
+  if (duplex == NULL || duplex->mode != SRSRAN_DUPLEX_MODE_TDD || start_symbol == NULL || row == NULL) {
     return false;
   }
   uint32_t slots_per_sf = SRSRAN_NSLOTS_PER_SF_NR(scs);
-  if (!srsran_prach_nr_tti_opportunity_fr1_unpaired(config_idx, slot_idx / slots_per_sf)) {
+  if (scs == srsran_subcarrier_spacing_120kHz) {
+    const prach_nr_fr2_entry_t* entry = &prach_nr_cfg_fr2_unpaired[config_idx];
+    uint32_t                    sfn   = slot_idx / SRSRAN_NSLOTS_PER_FRAME_NR(scs);
+    uint32_t                    slot  = SRSRAN_SLOT_NR_MOD(scs, slot_idx) / 2;
+    if ((entry->frame_mask & (1U << (sfn % row->x))) == 0 || (entry->slot_mask & (1ULL << slot)) == 0) {
+      return false;
+    }
+  } else if (!srsran_prach_nr_tti_opportunity_fr1_unpaired(config_idx, slot_idx / slots_per_sf)) {
     return false;
   }
 
-  const prach_nr_config_t* row        = &prach_nr_cfg_fr1_unpaired[config_idx];
   uint32_t                 ul_symbols = srsran_duplex_nr_ul_symbols(duplex, scs, slot_idx);
   if (row->preamble_format <= SRSRAN_PRACH_NR_3) {
     // Long formats use a 15 kHz reference and may span several slots.
@@ -791,8 +812,8 @@ bool srsran_prach_nr_tdd_occasion(const srsran_duplex_config_nr_t* duplex,
     return true;
   }
 
-  // At 30 kHz a single PRACH slot is the second slot of the indicated subframe.
-  if (row->nof_prach_slots == 1 && slot_idx % slots_per_sf != slots_per_sf - 1) {
+  // At twice the reference SCS a single PRACH slot is the second slot of the pair.
+  if (row->nof_prach_slots == 1 && slots_per_sf > 1 && slot_idx % 2 == 0) {
     return false;
   }
   for (uint32_t i = 0; i < row->nof_occasions; ++i) {
@@ -810,7 +831,8 @@ bool srsran_prach_nr_b4_is_occasion(const srsran_duplex_config_nr_t* duplex,
                                     uint32_t                         slot_idx)
 {
   uint32_t symbol = 0;
-  return srsran_prach_nr_tdd_occasion(duplex, scs, SRSRAN_PRACH_NR_FR1_TDD_B4_INDEX, slot_idx, &symbol);
+  return scs <= srsran_subcarrier_spacing_30kHz &&
+         srsran_prach_nr_tdd_occasion(duplex, scs, SRSRAN_PRACH_NR_FR1_TDD_B4_INDEX, slot_idx, &symbol);
 }
 
 int srsran_prach_nr_tdd_gen(const srsran_carrier_nr_t* carrier,
@@ -825,15 +847,13 @@ int srsran_prach_nr_tdd_gen(const srsran_carrier_nr_t* carrier,
   static const uint16_t shifts_5khz[]  = {0, 13, 26, 33, 38, 41, 49, 55, 64, 76, 93, 119, 139, 209, 279, 419};
   static const uint16_t shifts_short[] = {0, 2, 4, 6, 8, 10, 12, 13, 15, 17, 19, 23, 27, 34, 46, 69};
   uint32_t              nfft           = srsran_carrier_nr_fft_size(carrier);
-  if (nfft == 0 || nfft > 8192 || cfg == NULL || signal == NULL ||
-      (uint32_t)carrier->scs > srsran_subcarrier_spacing_30kHz ||
-      cfg->config_idx >= PRACH_NR_CFG_FR1_UNPAIRED_NOF_CFG || cfg->zero_corr_zone >= 16 || cfg->hs_flag ||
+  const prach_nr_config_t* row = nfft && cfg ? srsran_prach_nr_get_cfg_tdd(carrier->scs, cfg->config_idx) : NULL;
+  if (!row || nfft > 8192 || signal == NULL || cfg->zero_corr_zone >= 16 || cfg->hs_flag ||
       preamble_idx >= cfg->num_ra_preambles || preamble_idx >= N_SEQS || cfg->freq_offset >= carrier->nof_prb ||
       start_symbol >= SRSRAN_NSYMB_PER_SLOT_NR) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  const prach_nr_config_t*   row          = &prach_nr_cfg_fr1_unpaired[cfg->config_idx];
   const prach_nr_waveform_t* waveform     = &prach_nr_waveforms[row->preamble_format];
   uint32_t                   slots_per_sf = SRSRAN_NSLOTS_PER_SF_NR(carrier->scs);
   uint32_t                   n_zc         = SRSRAN_PRACH_N_ZC_SHORT;
@@ -884,7 +904,9 @@ int srsran_prach_nr_tdd_gen(const srsran_carrier_nr_t* carrier,
 
   uint32_t fft_size  = nfft * ratio;
   uint32_t cp_length = (cp_units * nfft) / 2048U;
-  uint32_t offset    = srsran_symbol_offset_nr(symbol, carrier->scs, nfft);
+  uint32_t first     = (slot_idx % slots_per_sf) * SRSRAN_NSYMB_PER_SLOT_NR;
+  uint32_t offset =
+      srsran_symbol_offset_nr(first + symbol, carrier->scs, nfft) - srsran_symbol_offset_nr(first, carrier->scs, nfft);
   uint32_t length    = offset + cp_length + waveform->repetitions * fft_size;
   if (length > signal_len || cfg->root_seq_idx >= n_zc - 1 || cfg->freq_offset + nof_prb > carrier->nof_prb ||
       (cp_units * nfft) % 2048U != 0 || fft_size < n_zc) {
@@ -948,7 +970,7 @@ int srsran_prach_nr_b4_gen(const srsran_carrier_nr_t* carrier,
                            cf_t*                      signal,
                            uint32_t                   signal_len)
 {
-  if (cfg == NULL) {
+  if (carrier == NULL || carrier->scs > srsran_subcarrier_spacing_30kHz || cfg == NULL) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
   srsran_prach_cfg_t b4 = *cfg;

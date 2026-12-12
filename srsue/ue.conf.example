@@ -8,10 +8,12 @@
 #####################################################################
 # RF configuration
 #
-# freq_offset: Uplink and Downlink optional frequency offset (in Hz)
+# dl_freq_Hz, ul_freq_Hz: Optional NR SA RX and TX frontend overrides in Hz.
+# Each omitted direction uses its ARFCN frequency, including in TDD.
+# freq_offset: Uplink and downlink frequency offset in Hz, added after any override.
 # tx_gain: Transmit gain (dB).
 # rx_gain: Optional receive gain (dB). If disabled, AGC if enabled
-# srate: Fixed sampling rate (Hz). Required for 5G SA unless derived from the n78 grid.
+# srate: Fixed sampling rate (Hz). Required for 5G SA unless derived from the n78 or n257 grid.
 #
 # nof_antennas:       Number of antennas per carrier (all carriers have the same number of antennas)
 # device_name:        Device driver family. Supported options: "auto" (uses first found), "UHD" or "bladeRF"
@@ -27,6 +29,8 @@
 #                     Default is auto (yes for UHD, no for rest)
 #####################################################################
 [rf]
+#dl_freq_Hz = 3499840000
+#ul_freq_Hz = 3499840000
 freq_offset = 0
 tx_gain = 80
 #rx_gain = 40
@@ -82,6 +86,14 @@ dl_earfcn = 3350
 # scs = 30
 # ssb_scs = 30
 # ssb_nr_arfcn = 636384
+
+# n257 SA example. Use one NR carrier, zero EUTRA carriers and a Case D SSB.
+# The bandwidths 50, 100, 200 and 400 MHz select 32, 66, 132 and 264 PRBs.
+# bands = 257
+# dl_nr_arfcn = 2079163
+# channel_bandwidth_mhz = 50
+# scs = 120
+# ssb_scs = 120
 
 #####################################################################
 # Packet capture configuration

@@ -208,13 +208,13 @@ int srsran_pucch_nr_format0_encode(const srsran_pucch_nr_t*            q,
                                    uint32_t                            m_cs,
                                    cf_t*                               slot_symbols)
 {
-  if (cfg == NULL || slot == NULL || resource == NULL || slot_symbols == NULL) {
+  if (q == NULL || cfg == NULL || slot == NULL || resource == NULL || slot_symbols == NULL) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 0 resource");
-    return SRSRAN_SUCCESS;
+    return SRSRAN_ERROR;
   }
 
   uint32_t u = 0;
@@ -260,13 +260,13 @@ int srsran_pucch_nr_format0_measure(const srsran_pucch_nr_t*            q,
                                     const cf_t*                         slot_symbols,
                                     srsran_pucch_nr_measure_t*          measure)
 {
-  if (cfg == NULL || slot == NULL || resource == NULL || slot_symbols == NULL || measure == NULL) {
+  if (q == NULL || cfg == NULL || slot == NULL || resource == NULL || slot_symbols == NULL || measure == NULL) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 0 resource");
-    return SRSRAN_SUCCESS;
+    return SRSRAN_ERROR;
   }
 
   uint32_t u = 0;
@@ -373,9 +373,9 @@ int srsran_pucch_nr_format1_encode(const srsran_pucch_nr_t*            q,
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 1 resource");
-    return SRSRAN_SUCCESS;
+    return SRSRAN_ERROR;
   }
 
   if (nof_bits > SRSRAN_PUCCH_NR_FORMAT1_MAX_NOF_BITS) {
@@ -477,9 +477,9 @@ int srsran_pucch_nr_format1_decode(srsran_pucch_nr_t*                  q,
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 1 resource");
-    return SRSRAN_SUCCESS;
+    return SRSRAN_ERROR;
   }
 
   if (nof_bits > SRSRAN_PUCCH_NR_FORMAT1_MAX_NOF_BITS) {
@@ -616,7 +616,7 @@ static int pucch_nr_format2_encode(srsran_pucch_nr_t*                  q,
                                    cf_t*                               slot_symbols)
 {
   // Validate configuration
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, carrier->nof_prb) < SRSRAN_SUCCESS) {
     return SRSRAN_ERROR;
   }
 
@@ -661,7 +661,7 @@ static int pucch_nr_format2_decode(srsran_pucch_nr_t*                  q,
                                    int8_t*                             llr)
 {
   // Validate configuration
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, carrier->nof_prb) < SRSRAN_SUCCESS) {
     return SRSRAN_ERROR;
   }
 

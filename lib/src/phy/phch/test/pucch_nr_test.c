@@ -285,6 +285,40 @@ static void parse_args(int argc, char** argv)
   }
 }
 
+static int test_wide_bwp(srsran_pucch_nr_t* pucch)
+{
+  srsran_carrier_nr_t wide = carrier;
+  wide.nof_prb             = 264;
+  wide.scs                 = srsran_subcarrier_spacing_120kHz;
+  TESTASSERT(srsran_pucch_nr_set_carrier(pucch, &wide) == SRSRAN_SUCCESS);
+  srsran_pucch_nr_common_cfg_t cfg    = {};
+  srsran_slot_cfg_t            slot   = {};
+  slot.idx                            = 79;
+  srsran_pucch_nr_resource_t resource = {};
+  resource.format                     = SRSRAN_PUCCH_NR_FORMAT_1;
+  resource.nof_symbols                = 14;
+  resource.intra_slot_hopping         = true;
+  resource.second_hop_prb             = 263;
+  TESTASSERT(srsran_pucch_nr_cfg_resource_valid(&resource) == SRSRAN_SUCCESS);
+  TESTASSERT(srsran_pucch_nr_cfg_resource_valid_bwp(&resource, 263) < 0);
+  const uint32_t nof_re = SRSRAN_SLOT_LEN_RE_NR(wide.nof_prb);
+  cf_t*          grid   = srsran_vec_cf_malloc(nof_re);
+  TESTASSERT(grid != NULL);
+  srsran_vec_cf_zero(grid, nof_re);
+  uint8_t ack[SRSRAN_PUCCH_NR_FORMAT1_MAX_NOF_BITS] = {1};
+  TESTASSERT(srsran_dmrs_pucch_format1_put(pucch, &wide, &cfg, &slot, &resource, grid) == SRSRAN_SUCCESS);
+  TESTASSERT(srsran_pucch_nr_format1_encode(pucch, &cfg, &slot, &resource, ack, 1, grid) == SRSRAN_SUCCESS);
+  TESTASSERT(srsran_vec_avg_power_cf(grid, SRSRAN_NRE) > 0.9f);
+  TESTASSERT(srsran_vec_avg_power_cf(grid + nof_re - SRSRAN_NRE, SRSRAN_NRE) > 0.9f);
+  resource.starting_prb   = 263;
+  resource.second_hop_prb = 0;
+  TESTASSERT(srsran_pucch_nr_cfg_resource_valid_bwp(&resource, 264) == SRSRAN_SUCCESS);
+  resource.starting_prb = SRSRAN_MAX_PRB_NR;
+  TESTASSERT(srsran_pucch_nr_cfg_resource_valid(&resource) < 0);
+  free(grid);
+  return SRSRAN_SUCCESS;
+}
+
 int main(int argc, char** argv)
 {
   int ret = SRSRAN_ERROR;
@@ -312,6 +346,7 @@ int main(int argc, char** argv)
     goto clean_exit;
   }
 
+  TESTASSERT(test_wide_bwp(&pucch) == SRSRAN_SUCCESS);
   if (srsran_pucch_nr_set_carrier(&pucch, &carrier) < SRSRAN_SUCCESS) {
     ERROR("PUCCH set carrier");
     goto clean_exit;

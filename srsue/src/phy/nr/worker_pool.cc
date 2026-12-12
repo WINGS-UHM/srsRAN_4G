@@ -107,13 +107,8 @@ sf_worker* worker_pool::wait_worker(uint32_t tti)
       nr_prach_offset += length;
       if (nr_prach_offset == nr_prach.size()) {
         // The RAR window follows the final slot. RA-RNTI identifies the first occasion (TS 38.321 section 5.1.3).
-        uint32_t    t_id = SRSRAN_SLOT_NR_MOD(cfg.carrier.scs, nr_prach_slot);
-        const auto* row  = srsran_prach_nr_get_cfg_fr1_unpaired(cfg.prach.config_idx);
-        if (row->preamble_format <= SRSRAN_PRACH_NR_3) {
-          t_id /= SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs);
-        }
         nr_prach.clear();
-        phy_state.stack->prach_sent(tx_slot, nr_prach_symbol, t_id, 0, 0);
+        phy_state.stack->prach_sent(tx_slot, nr_prach_symbol, nr_prach_t_id, 0, 0);
       }
     }
   }
@@ -184,6 +179,12 @@ void worker_pool::send_prach(const uint32_t prach_occasion,
     // Search one complete 16-frame PRACH cycle, allowing either broadcast TDD pattern.
     nr_prach.clear();
     nr_prach_offset = 0;
+    const auto* row = srsran_prach_nr_get_cfg_tdd(cfg.carrier.scs, cfg.prach.config_idx);
+    if (row == nullptr) {
+      logger.error("Unsupported NR PRACH index %u", cfg.prach.config_idx);
+      return;
+    }
+    const bool long_preamble = row->preamble_format <= SRSRAN_PRACH_NR_3;
     uint32_t period = 16 * SRSRAN_NSLOTS_PER_FRAME_NR(cfg.carrier.scs);
     for (uint32_t n = 0; n < period; ++n) {
       nr_prach_slot = slot_add(cfg.carrier.scs, next_tx_slot, n);
@@ -194,8 +195,11 @@ void worker_pool::send_prach(const uint32_t prach_occasion,
 
       // Format 2 occupies up to four subframes. Prepare samples on the requesting thread.
       uint32_t    slot_samples = srsran_slot_len_nr(0, cfg.carrier.scs, srsran_carrier_nr_fft_size(&cfg.carrier));
-      const auto* row          = srsran_prach_nr_get_cfg_fr1_unpaired(cfg.prach.config_idx);
-      uint32_t nof_slots = row->preamble_format <= SRSRAN_PRACH_NR_3 ? 4 * SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs) : 1;
+      uint32_t    nof_slots    = long_preamble ? 4 * SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs) : 1;
+      nr_prach_t_id            = SRSRAN_SLOT_NR_MOD(cfg.carrier.scs, nr_prach_slot);
+      if (long_preamble) {
+        nr_prach_t_id /= SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs);
+      }
       nr_prach.resize(nof_slots * slot_samples);
       int length = srsran_prach_nr_tdd_gen(
           &cfg.carrier, &cfg.prach, nr_prach_slot, nr_prach_symbol, preamble_index, nr_prach.data(), nr_prach.size());

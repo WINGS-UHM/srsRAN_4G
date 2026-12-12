@@ -29,6 +29,7 @@ class sync_sa : public srsran::thread, public srsran::phy_common_interface
 {
 public:
   struct args_t {
+    nr_rf_tuning_t              tuning          = {};
     double                      srate_hz        = 61.44e6;
     srsran_subcarrier_spacing_t ssb_min_scs     = srsran_subcarrier_spacing_15kHz;
     uint32_t                    nof_rx_channels = 1;
@@ -41,6 +42,7 @@ public:
     {
       cell_search::args_t ret = {};
       ret.max_srate_hz        = srate_hz;
+      ret.ssb_min_scs         = ssb_min_scs;
       return ret;
     }
 
@@ -79,12 +81,13 @@ private:
   srsran::radio_interface_phy* radio = nullptr; ///< Radio object
   srslog::basic_logger&        logger;          ///< General PHY logger
   worker_pool&                 workers;
+  nr_rf_tuning_t               tuning;
 
   // FSM that manages RRC commands for cell search/select/sync procedures
   std::mutex rrc_mutex;
   srsran_carrier_nr_t active_carrier = {};
   uint32_t            active_bwp_id  = 0;
-  std::mutex          dispatch_mutex; ///< Serialize active BWP changes with dispatch of a complete subframe.
+  std::mutex          dispatch_mutex; ///< Serialize active BWP changes with slot dispatch.
   enum { PROC_IDLE = 0, PROC_SELECT_RUNNING, PROC_SEARCH_RUNNING } rrc_proc_state = PROC_IDLE;
   sync_state phy_state;
 
@@ -111,12 +114,15 @@ private:
   // Time Aligment Controller, internal thread safe
   ta_control ta;
 
+  void tune_rx(double dl_freq_hz);
+
   // FSM States
   bool wait_idle();
   void run_state_idle();
   void run_state_cell_search();
   void run_state_sfn_sync();
   void run_state_cell_camping();
+  void dispatch_slots(uint32_t sf, uint32_t begin, uint32_t end, uint32_t sample_offset);
 
   int  radio_recv_fnc(srsran::rf_buffer_t& data, srsran_timestamp_t* rx_time);
   void run_stack_tti();

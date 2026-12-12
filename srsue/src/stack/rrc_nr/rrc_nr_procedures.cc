@@ -4,6 +4,7 @@
 #include "srsue/hdr/stack/rrc_nr/rrc_nr_procedures.h"
 #include "srsran/common/band_helper.h"
 #include "srsran/common/standard_streams.h"
+#include <cmath>
 
 #define Error(fmt, ...) rrc_handle.logger.error("Proc \"%s\" - " fmt, name(), ##__VA_ARGS__)
 #define Warning(fmt, ...) rrc_handle.logger.warning("Proc \"%s\" - " fmt, name(), ##__VA_ARGS__)
@@ -353,6 +354,16 @@ void rrc_nr::connection_setup_proc::then(const srsran::proc_state_t& result)
 
 rrc_nr::cell_selection_proc::cell_selection_proc(rrc_nr& parent_) : rrc_handle(parent_) {}
 
+// For Case D with 120 kHz common SCS, k_SSB counts common subcarriers from the containing CRB.
+// The SSB centre and its first subcarrier are exactly ten CRBs apart.
+static uint32_t fr2_ssb_offset(const srsran_carrier_nr_t& carrier, double ssb_hz)
+{
+  const double scs_hz  = SRSRAN_SUBC_SPACING_NR(carrier.scs);
+  const double point_a = srsran_band_helper::get_abs_freq_point_a_from_center_freq(
+      carrier.nof_prb, carrier.dl_center_frequency_hz, carrier.scs);
+  return std::llround((ssb_hz - point_a) / scs_hz) % SRSRAN_NRE;
+}
+
 // Starts PHY's cell search in the current ARFCN
 proc_outcome_t rrc_nr::cell_selection_proc::init()
 {
@@ -363,18 +374,31 @@ proc_outcome_t rrc_nr::cell_selection_proc::init()
   const auto& args    = rrc_handle.args;
   ssb_candidates.clear();
   candidate_index = 0;
-  if (args.ssb_nr_arfcn == 0 && args.supported_bands_nr.size() == 1 && args.supported_bands_nr.front() == 78) {
+  uint32_t band   = args.supported_bands_nr.size() == 1 ? args.supported_bands_nr.front() : 0;
+  if ((args.ssb_nr_arfcn == 0 && band == 78) || band == 257) {
     // Limit the search to complete SSBs in the tuned carrier. No RF retune is required between candidates.
     double grid_hz = carrier.nof_prb * SRSRAN_NRE * SRSRAN_SUBC_SPACING_NR(carrier.scs);
     double ssb_hz  = SRSRAN_SSB_BW_SUBC * SRSRAN_SUBC_SPACING_NR(args.ssb_scs);
-    auto   raster  = srsran_band_helper().get_sync_raster(78, args.ssb_scs);
+    srsran_band_helper bands;
+    auto               raster = bands.get_sync_raster(band, args.ssb_scs);
     for (; !raster.end(); raster.next()) {
       double frequency = raster.get_frequency();
       if (frequency > carrier.dl_center_frequency_hz + (grid_hz - ssb_hz) / 2) {
         break;
       }
-      if (raster.in_band() && frequency >= carrier.dl_center_frequency_hz - (grid_hz - ssb_hz) / 2) {
-        ssb_candidates.push_back(frequency);
+      if (!raster.in_band() || frequency < carrier.dl_center_frequency_hz - (grid_hz - ssb_hz) / 2 ||
+          (args.ssb_nr_arfcn != 0 && bands.freq_to_nr_arfcn(frequency) != args.ssb_nr_arfcn)) {
+        continue;
+      }
+      ssb_candidates.push_back(frequency);
+      if (band == 257) {
+        // Some gNBs derive k_SSB in 60 kHz units and map it at 120 kHz. Try the raster first,
+        // then the corresponding grid position. Accept either only if the decoded MIB agrees.
+        const uint32_t k_ssb  = fr2_ssb_offset(carrier, frequency);
+        const double   mapped = frequency + k_ssb * SRSRAN_SUBC_SPACING_NR(carrier.scs);
+        if (k_ssb > 0 && 2 * k_ssb < SRSRAN_NRE && mapped <= carrier.dl_center_frequency_hz + (grid_hz - ssb_hz) / 2) {
+          ssb_candidates.push_back(mapped);
+        }
       }
     }
   } else {
@@ -386,7 +410,7 @@ proc_outcome_t rrc_nr::cell_selection_proc::init()
 proc_outcome_t rrc_nr::cell_selection_proc::start_next_search()
 {
   // Cover the usual 20 ms burst period first. Retry with a full 160 ms period on sparse cells.
-  const bool scan       = rrc_handle.args.ssb_nr_arfcn == 0 && ssb_candidates.size() > 1;
+  const bool scan       = ssb_candidates.size() > 1;
   const bool first_pass = candidate_index < ssb_candidates.size();
   if (!first_pass && (!scan || candidate_index >= 2 * ssb_candidates.size())) {
     Info("No SSB found within the configured carrier");
@@ -438,7 +462,8 @@ rrc_nr::cell_selection_proc::handle_cell_search_result(const rrc_interface_phy_n
   // Unpack MIB and convert to text
   srsran_mib_nr_t       mib          = {};
   std::array<char, 512> mib_info_str = {};
-  if (srsran_pbch_msg_nr_mib_unpack(&result.pbch_msg, &mib) == SRSASN_SUCCESS) {
+  const bool            fr2          = rrc_handle.phy_cfg.ssb.pattern == SRSRAN_SSB_PATTERN_D;
+  if (srsran_pbch_msg_nr_mib_unpack_fr(&result.pbch_msg, &mib, fr2) == SRSASN_SUCCESS) {
     // Convert to text
     srsran_pbch_msg_nr_mib_info(&mib, mib_info_str.data(), (uint32_t)mib_info_str.size());
   } else {
@@ -453,7 +478,8 @@ rrc_nr::cell_selection_proc::handle_cell_search_result(const rrc_interface_phy_n
     Error("Cell barred");
     return proc_outcome_t::error;
   }
-  if (mib.scs_common != srsran_subcarrier_spacing_15kHz && mib.scs_common != srsran_subcarrier_spacing_30kHz) {
+  if (fr2 ? mib.scs_common != srsran_subcarrier_spacing_120kHz
+          : (mib.scs_common != srsran_subcarrier_spacing_15kHz && mib.scs_common != srsran_subcarrier_spacing_30kHz)) {
     Error("Unsupported SCS %s", srsran_subcarrier_spacing_to_str(mib.scs_common));
     return proc_outcome_t::error;
   }
@@ -463,6 +489,12 @@ rrc_nr::cell_selection_proc::handle_cell_search_result(const rrc_interface_phy_n
           srsran_subcarrier_spacing_to_str(mib.scs_common),
           srsran_subcarrier_spacing_to_str(rrc_handle.phy_cfg.carrier.scs));
     return proc_outcome_t::error;
+  }
+
+  const auto& carrier = rrc_handle.phy_cfg.carrier;
+  if (fr2 && mib.ssb_offset != fr2_ssb_offset(carrier, carrier.ssb_center_freq_hz)) {
+    Info("SSB subcarrier offset %u differs from the search grid. Trying the next candidate", mib.ssb_offset);
+    return start_next_search();
   }
 
   // Logs the PCI, cell measurements and decoded MIB
@@ -479,8 +511,8 @@ rrc_nr::cell_selection_proc::handle_cell_search_result(const rrc_interface_phy_n
   phy_cfg.carrier.pci           = result.pci;
 
   // Get pointA and SSB absolute frequencies
-  double pointA_abs_freq_Hz = phy_cfg.carrier.dl_center_frequency_hz -
-                              phy_cfg.carrier.nof_prb * SRSRAN_NRE * SRSRAN_SUBC_SPACING_NR(phy_cfg.carrier.scs) / 2;
+  double pointA_abs_freq_Hz = srsran_band_helper::get_abs_freq_point_a_from_center_freq(
+      carrier.nof_prb, carrier.dl_center_frequency_hz, carrier.scs);
   double ssb_abs_freq_Hz = phy_cfg.carrier.ssb_center_freq_hz;
   // Calculate integer SSB to pointA frequency offset in Hz
   uint32_t ssb_pointA_freq_offset_Hz =
@@ -494,6 +526,11 @@ rrc_nr::cell_selection_proc::handle_cell_search_result(const rrc_interface_phy_n
                           mib.coreset0_idx,
                           &phy_cfg.pdcch.coreset[0])) {
     Error("Error generating coreset0");
+    return proc_outcome_t::error;
+  }
+  const auto& coreset0 = phy_cfg.pdcch.coreset[0];
+  if (fr2 && coreset0.offset_rb + srsran_coreset_get_bw(&coreset0) > phy_cfg.carrier.nof_prb) {
+    Error("CORESET zero falls outside the FR2 carrier");
     return proc_outcome_t::error;
   }
   phy_cfg.pdcch.coreset_present[0] = true;
