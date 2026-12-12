@@ -746,107 +746,208 @@ int srsran_prach_set_cell_(srsran_prach_t*      p,
   return ret;
 }
 
-bool srsran_prach_nr_b4_is_occasion(const srsran_duplex_config_nr_t* duplex,
-                                    srsran_subcarrier_spacing_t     scs,
-                                    uint32_t                        slot_idx)
+// TS 38.211 Tables 6.3.3.1-1 and 6.3.3.1-2. Long CP lengths are in kappa.
+// Short CP lengths are in kappa / 2^mu, before the half-subframe extension.
+typedef struct {
+  uint32_t cp;
+  uint32_t repetitions;
+  uint32_t last_cp; ///< Alternate prefix in the final time-domain occasion of a combined format.
+} prach_nr_waveform_t;
+
+static const prach_nr_waveform_t prach_nr_waveforms[] = {[SRSRAN_PRACH_NR_0]     = {3168, 1, 0},
+                                                         [SRSRAN_PRACH_NR_1]     = {21024, 2, 0},
+                                                         [SRSRAN_PRACH_NR_2]     = {4688, 4, 0},
+                                                         [SRSRAN_PRACH_NR_3]     = {3168, 4, 0},
+                                                         [SRSRAN_PRACH_NR_A1]    = {288, 2, 0},
+                                                         [SRSRAN_PRACH_NR_A2]    = {576, 4, 0},
+                                                         [SRSRAN_PRACH_NR_A3]    = {864, 6, 0},
+                                                         [SRSRAN_PRACH_NR_B1]    = {216, 2, 0},
+                                                         [SRSRAN_PRACH_NR_B4]    = {936, 12, 0},
+                                                         [SRSRAN_PRACH_NR_C0]    = {1240, 1, 0},
+                                                         [SRSRAN_PRACH_NR_C2]    = {2048, 4, 0},
+                                                         [SRSRAN_PRACH_NR_A1_B1] = {288, 2, 216},
+                                                         [SRSRAN_PRACH_NR_A2_B2] = {576, 4, 360},
+                                                         [SRSRAN_PRACH_NR_A3_B3] = {864, 6, 504}};
+
+bool srsran_prach_nr_tdd_occasion(const srsran_duplex_config_nr_t* duplex,
+                                  srsran_subcarrier_spacing_t      scs,
+                                  uint32_t                         config_idx,
+                                  uint32_t                         slot_idx,
+                                  uint32_t*                        start_symbol)
 {
-  if (duplex == NULL || duplex->mode != SRSRAN_DUPLEX_MODE_TDD || scs > srsran_subcarrier_spacing_30kHz) {
+  if (duplex == NULL || duplex->mode != SRSRAN_DUPLEX_MODE_TDD || (uint32_t)scs > srsran_subcarrier_spacing_30kHz ||
+      start_symbol == NULL || config_idx >= PRACH_NR_CFG_FR1_UNPAIRED_NOF_CFG) {
     return false;
   }
-
-  // TS 38.211 Table 6.3.3.2-3, index 159: one occasion in the last slot of subframe 9.
   uint32_t slots_per_sf = SRSRAN_NSLOTS_PER_SF_NR(scs);
-  if (SRSRAN_SLOT_NR_MOD(scs, slot_idx) != SRSRAN_NSLOTS_PER_FRAME_NR(scs) - 1) {
+  if (!srsran_prach_nr_tti_opportunity_fr1_unpaired(config_idx, slot_idx / slots_per_sf)) {
     return false;
   }
 
-  uint32_t pattern1_slots = duplex->tdd.pattern1.period_ms * slots_per_sf;
-  uint32_t period_slots   = pattern1_slots + duplex->tdd.pattern2.period_ms * slots_per_sf;
-  if (period_slots == 0) {
+  const prach_nr_config_t* row        = &prach_nr_cfg_fr1_unpaired[config_idx];
+  uint32_t                 ul_symbols = srsran_duplex_nr_ul_symbols(duplex, scs, slot_idx);
+  if (row->preamble_format <= SRSRAN_PRACH_NR_3) {
+    // Long formats use a 15 kHz reference and may span several slots.
+    uint32_t start = row->starting_symbol * slots_per_sf;
+    if (slot_idx % slots_per_sf != start / SRSRAN_NSYMB_PER_SLOT_NR) {
+      return false;
+    }
+    start %= SRSRAN_NSYMB_PER_SLOT_NR;
+    const prach_nr_waveform_t* waveform      = &prach_nr_waveforms[row->preamble_format];
+    uint32_t                   symbol_length = row->preamble_format == SRSRAN_PRACH_NR_3 ? 6144U : 24576U;
+    uint32_t                   length        = waveform->cp + waveform->repetitions * symbol_length;
+    uint32_t                   end = start + SRSRAN_CEIL(length * slots_per_sf * SRSRAN_NSYMB_PER_SLOT_NR, 30720U);
+    if (start + ul_symbols < SRSRAN_NSYMB_PER_SLOT_NR) {
+      return false;
+    }
+    for (uint32_t i = 1; i * SRSRAN_NSYMB_PER_SLOT_NR < end; ++i) {
+      if (srsran_duplex_nr_ul_symbols(duplex, scs, slot_idx + i) != SRSRAN_NSYMB_PER_SLOT_NR) {
+        return false;
+      }
+    }
+    *start_symbol = row->starting_symbol;
+    return true;
+  }
+
+  // At 30 kHz a single PRACH slot is the second slot of the indicated subframe.
+  if (row->nof_prach_slots == 1 && slot_idx % slots_per_sf != slots_per_sf - 1) {
     return false;
   }
-  uint32_t period_slot = slot_idx % period_slots;
-  if (period_slot < pattern1_slots) {
-    return pattern1_slots - period_slot <= duplex->tdd.pattern1.nof_ul_slots;
+  for (uint32_t i = 0; i < row->nof_occasions; ++i) {
+    uint32_t start = row->starting_symbol + i * row->duration;
+    if (start >= SRSRAN_NSYMB_PER_SLOT_NR - ul_symbols && start + row->duration <= SRSRAN_NSYMB_PER_SLOT_NR) {
+      *start_symbol = start;
+      return true;
+    }
   }
-  return period_slots - period_slot <= duplex->tdd.pattern2.nof_ul_slots;
+  return false;
 }
 
-int srsran_prach_nr_b4_gen(const srsran_carrier_nr_t* carrier,
-                           const srsran_prach_cfg_t*  cfg,
-                           uint32_t                   slot_idx,
-                           uint32_t                   preamble_idx,
-                           cf_t*                      signal,
-                           uint32_t                   signal_len)
+bool srsran_prach_nr_b4_is_occasion(const srsran_duplex_config_nr_t* duplex,
+                                    srsran_subcarrier_spacing_t      scs,
+                                    uint32_t                         slot_idx)
 {
-  // TS 38.211 Tables 6.3.3.1-7 and 6.3.3.1-4.
-  static const uint32_t cyclic_shifts[] = {0, 2, 4, 6, 8, 10, 12, 13, 15, 17, 19, 23, 27, 34, 46, 69};
-  const uint32_t        n_zc           = SRSRAN_PRACH_N_ZC_SHORT;
-  if (carrier == NULL || cfg == NULL || signal == NULL || carrier->scs > srsran_subcarrier_spacing_60kHz ||
-      cfg->zero_corr_zone >= sizeof(cyclic_shifts) / sizeof(cyclic_shifts[0]) || cfg->root_seq_idx >= n_zc - 1 ||
-      cfg->hs_flag || preamble_idx >= cfg->num_ra_preambles || preamble_idx >= N_SEQS ||
-      cfg->freq_offset > carrier->nof_prb || carrier->nof_prb - cfg->freq_offset < 12) {
+  uint32_t symbol = 0;
+  return srsran_prach_nr_tdd_occasion(duplex, scs, SRSRAN_PRACH_NR_FR1_TDD_B4_INDEX, slot_idx, &symbol);
+}
+
+int srsran_prach_nr_tdd_gen(const srsran_carrier_nr_t* carrier,
+                            const srsran_prach_cfg_t*  cfg,
+                            uint32_t                   slot_idx,
+                            uint32_t                   start_symbol,
+                            uint32_t                   preamble_idx,
+                            cf_t*                      signal,
+                            uint32_t                   signal_len)
+{
+  // TS 38.211 Tables 6.3.3.1-5 to 6.3.3.1-7. The unrestricted 1.25 kHz table is shared with LTE.
+  static const uint16_t shifts_5khz[]  = {0, 13, 26, 33, 38, 41, 49, 55, 64, 76, 93, 119, 139, 209, 279, 419};
+  static const uint16_t shifts_short[] = {0, 2, 4, 6, 8, 10, 12, 13, 15, 17, 19, 23, 27, 34, 46, 69};
+  uint32_t              nfft           = srsran_carrier_nr_fft_size(carrier);
+  if (nfft == 0 || nfft > 8192 || cfg == NULL || signal == NULL ||
+      (uint32_t)carrier->scs > srsran_subcarrier_spacing_30kHz ||
+      cfg->config_idx >= PRACH_NR_CFG_FR1_UNPAIRED_NOF_CFG || cfg->zero_corr_zone >= 16 || cfg->hs_flag ||
+      preamble_idx >= cfg->num_ra_preambles || preamble_idx >= N_SEQS || cfg->freq_offset >= carrier->nof_prb ||
+      start_symbol >= SRSRAN_NSYMB_PER_SLOT_NR) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  uint32_t fft_size = srsran_min_symbol_sz_rb(carrier->nof_prb);
-  if (fft_size == 0 || carrier->nof_prb * SRSRAN_NRE >= fft_size) {
-    return SRSRAN_ERROR_INVALID_INPUTS;
-  }
-
-  // TS 38.211 Table 6.3.3.1-2 and section 5.3.2. Add 16 kappa at each half-subframe boundary
-  // overlapped by the preamble. A 15 kHz B4 preamble covers both boundaries.
+  const prach_nr_config_t*   row          = &prach_nr_cfg_fr1_unpaired[cfg->config_idx];
+  const prach_nr_waveform_t* waveform     = &prach_nr_waveforms[row->preamble_format];
   uint32_t slots_per_sf = SRSRAN_NSLOTS_PER_SF_NR(carrier->scs);
-  uint32_t cp_units     = 936;
-  if (slots_per_sf == 1) {
-    cp_units += 32;
-  } else if (slot_idx % (slots_per_sf / 2) == 0) {
-    cp_units += 16 * slots_per_sf;
+  uint32_t                   n_zc         = SRSRAN_PRACH_N_ZC_SHORT;
+  uint32_t                   n_cs         = shifts_short[cfg->zero_corr_zone];
+  uint32_t                   ratio        = 1;
+  uint32_t                   k_bar        = 2;
+  uint32_t                   nof_prb      = 12;
+  uint32_t                   cp_units     = waveform->cp;
+  uint32_t                   symbol       = start_symbol;
+  if (row->preamble_format <= SRSRAN_PRACH_NR_3) {
+    // TS 38.211 Table 6.3.3.2-1. k_bar is expressed in PRACH subcarriers.
+    if (start_symbol != row->starting_symbol) {
+      return SRSRAN_ERROR_INVALID_INPUTS;
+    }
+    n_zc = SRSRAN_PRACH_N_ZC_LONG;
+    cp_units *= slots_per_sf;
+    symbol = (start_symbol * slots_per_sf) % SRSRAN_NSYMB_PER_SLOT_NR;
+    if (row->preamble_format == SRSRAN_PRACH_NR_3) {
+      static const uint32_t offsets[] = {12, 10, 7};
+      ratio                           = 3 * slots_per_sf;
+      k_bar                           = offsets[carrier->scs];
+      nof_prb                         = 24 / slots_per_sf;
+      n_cs                            = shifts_5khz[cfg->zero_corr_zone];
+    } else {
+      static const uint32_t offsets[] = {7, 1, 133};
+      ratio                           = 12 * slots_per_sf;
+      k_bar                           = offsets[carrier->scs];
+      nof_prb                         = SRSRAN_CEIL(6U, slots_per_sf);
+      n_cs                            = prach_Ncs_unrestricted[cfg->zero_corr_zone];
+    }
+  } else {
+    if (start_symbol < row->starting_symbol || (start_symbol - row->starting_symbol) % row->duration != 0 ||
+        (start_symbol - row->starting_symbol) / row->duration >= row->nof_occasions) {
+      return SRSRAN_ERROR_INVALID_INPUTS;
+    }
+    if (waveform->last_cp && start_symbol == row->starting_symbol + (row->nof_occasions - 1) * row->duration) {
+      cp_units = waveform->last_cp;
+    }
+
+    // TS 38.211 section 5.3.2. Extend the CP at each half-subframe boundary covered by the occasion.
+    uint32_t first = (slot_idx % slots_per_sf) * SRSRAN_NSYMB_PER_SLOT_NR + symbol;
+    for (uint32_t l = first; l < first + row->duration; ++l) {
+      if (l % SRSRAN_EXT_CP_SYMBOL(carrier->scs) == 0) {
+        cp_units += 16 * slots_per_sf;
+      }
+    }
   }
-  uint32_t cp_length = (cp_units * fft_size) / 2048;
-  uint32_t length    = cp_length + 12 * fft_size;
-  if (signal_len < length || (cp_units * fft_size) % 2048 != 0) {
+
+  uint32_t fft_size  = nfft * ratio;
+  uint32_t cp_length = (cp_units * nfft) / 2048U;
+  uint32_t offset    = srsran_symbol_offset_nr(symbol, carrier->scs, nfft);
+  uint32_t length    = offset + cp_length + waveform->repetitions * fft_size;
+  if (length > signal_len || cfg->root_seq_idx >= n_zc - 1 || cfg->freq_offset + nof_prb > carrier->nof_prb ||
+      (cp_units * nfft) % 2048U != 0 || fft_size < n_zc) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  uint32_t n_cs         = cyclic_shifts[cfg->zero_corr_zone];
-  uint32_t roots_used   = n_cs == 0 ? preamble_idx : preamble_idx / (n_zc / n_cs);
-  uint32_t cyclic_shift = n_cs == 0 ? 0 : (preamble_idx % (n_zc / n_cs)) * n_cs;
-  uint32_t root_idx     = (cfg->root_seq_idx + roots_used) % (n_zc - 1);
-  uint32_t root         = root_idx / 2 + 1;
-  if (root_idx % 2 != 0) {
-    root = n_zc - root;
-  }
+  uint32_t shifts_per_root = n_cs == 0 ? 1 : n_zc / n_cs;
+  uint32_t cyclic_shift    = (preamble_idx % shifts_per_root) * n_cs;
+  uint32_t root_idx        = (cfg->root_seq_idx + preamble_idx / shifts_per_root) % (n_zc - 1);
+  uint32_t root = n_zc == SRSRAN_PRACH_N_ZC_SHORT ? prach_zc_roots_format4[root_idx] : prach_zc_roots[root_idx];
 
   srsran_dft_plan_t sequence_dft = {};
   srsran_dft_plan_t ifft         = {};
   cf_t*             bins         = srsran_vec_cf_malloc(fft_size);
   int               ret          = SRSRAN_ERROR;
-  if (bins != NULL && srsran_dft_plan_c(&sequence_dft, n_zc, SRSRAN_DFT_FORWARD) == SRSRAN_SUCCESS &&
-      srsran_dft_plan_c(&ifft, fft_size, SRSRAN_DFT_BACKWARD) == SRSRAN_SUCCESS) {
-    cf_t sequence[SRSRAN_PRACH_N_ZC_SHORT];
-    cf_t spectrum[SRSRAN_PRACH_N_ZC_SHORT];
+  if (bins != NULL && srsran_dft_plan_c_estimate(&sequence_dft, n_zc, SRSRAN_DFT_FORWARD) == SRSRAN_SUCCESS &&
+      srsran_dft_plan_c_estimate(&ifft, fft_size, SRSRAN_DFT_BACKWARD) == SRSRAN_SUCCESS) {
+    cf_t sequence[SRSRAN_PRACH_N_ZC_LONG];
+    cf_t spectrum[SRSRAN_PRACH_N_ZC_LONG];
+    prach_cexp(n_zc, root, spectrum);
     for (uint32_t i = 0; i < n_zc; ++i) {
-      uint32_t n = (i + cyclic_shift) % n_zc;
-      sequence[i] = cexpf(-I * (float)(2.0 * M_PI / n_zc) * ((root * n * (n + 1) / 2) % n_zc));
+      sequence[i] = spectrum[(i + cyclic_shift) % n_zc];
     }
     srsran_dft_run_c(&sequence_dft, sequence, spectrum);
 
     srsran_vec_cf_zero(bins, fft_size);
-    // TS 38.211 Table 6.3.3.2-1: k_bar is 2 for equal SCS.
-    uint32_t first_bin = fft_size - carrier->nof_prb * SRSRAN_NRE / 2 + cfg->freq_offset * SRSRAN_NRE + 2;
+    uint32_t first_bin = ratio * (nfft + (int32_t)carrier->grid_offset - carrier->nof_prb * SRSRAN_NRE / 2 +
+                                  cfg->freq_offset * SRSRAN_NRE) +
+                         k_bar;
     for (uint32_t i = 0; i < n_zc; ++i) {
       bins[(first_bin + i) % fft_size] = spectrum[i];
     }
 
-    cf_t* symbol = signal + cp_length;
-    srsran_dft_run_c(&ifft, bins, symbol);
-    float amplitude = cabsf(symbol[srsran_vec_max_abs_ci(symbol, fft_size)]);
+    cf_t* samples = signal + offset + cp_length;
+    srsran_dft_run_c(&ifft, bins, samples);
+    float amplitude = cabsf(samples[srsran_vec_max_abs_ci(samples, fft_size)]);
     if (isnormal(amplitude)) {
-      srsran_vec_sc_prod_cfc(symbol, 0.99f / amplitude, symbol, fft_size);
-      srsran_vec_cf_copy(signal, symbol + fft_size - cp_length, cp_length);
-      for (uint32_t i = 1; i < 12; ++i) {
-        srsran_vec_cf_copy(symbol + i * fft_size, symbol, fft_size);
+      srsran_vec_sc_prod_cfc(samples, 0.99f / amplitude, samples, fft_size);
+      srsran_vec_cf_zero(signal, offset);
+      // The prefix of C2 can be longer than one repetition.
+      for (uint32_t i = 0; i < cp_length; ++i) {
+        signal[offset + i] = samples[(2 * fft_size - cp_length + i) % fft_size];
+      }
+      for (uint32_t i = 1; i < waveform->repetitions; ++i) {
+        srsran_vec_cf_copy(samples + i * fft_size, samples, fft_size);
       }
       srsran_vec_cf_zero(signal + length, signal_len - length);
       ret = (int)length;
@@ -856,6 +957,21 @@ int srsran_prach_nr_b4_gen(const srsran_carrier_nr_t* carrier,
   srsran_dft_plan_free(&sequence_dft);
   free(bins);
   return ret;
+}
+
+int srsran_prach_nr_b4_gen(const srsran_carrier_nr_t* carrier,
+                           const srsran_prach_cfg_t*  cfg,
+                           uint32_t                   slot_idx,
+                           uint32_t                   preamble_idx,
+                           cf_t*                      signal,
+                           uint32_t                   signal_len)
+{
+  if (cfg == NULL) {
+    return SRSRAN_ERROR_INVALID_INPUTS;
+  }
+  srsran_prach_cfg_t b4 = *cfg;
+  b4.config_idx         = SRSRAN_PRACH_NR_FR1_TDD_B4_INDEX;
+  return srsran_prach_nr_tdd_gen(carrier, &b4, slot_idx, 0, preamble_idx, signal, signal_len);
 }
 
 int srsran_prach_gen(srsran_prach_t* p, uint32_t seq_index, uint32_t freq_offset, cf_t* signal)

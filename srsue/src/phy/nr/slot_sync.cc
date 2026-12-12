@@ -78,6 +78,8 @@ int slot_sync::set_sync_cfg(const srsran_ue_sync_nr_cfg_t& cfg)
     logger.info("SYNC: Setting SSB configuration %s Tracking N_id=%d.", ssb_cfg_str.data(), cfg.N_id);
   }
 
+  ssb_periodicity_ms = cfg.ssb.periodicity_ms;
+
   // Set the synchronization configuration
   if (srsran_ue_sync_nr_set_cfg(&ue_sync_nr, &cfg) < SRSRAN_SUCCESS) {
     logger.error("SYNC: failed to set cell configuration for N_id %d", cfg.N_id);
@@ -141,6 +143,7 @@ bool slot_sync::run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t&
 {
   // Run UE SYNC process using an external baseband buffer
   srsran_ue_sync_nr_outcome_t outcome = {};
+  ue_sync_nr.ssb.cfg.periodicity_ms   = ssb_periodicity_ms.load();
   if (srsran_ue_sync_nr_zerocopy(&ue_sync_nr, buffer.to_cf_t(), &outcome) < SRSRAN_SUCCESS) {
     logger.error("SYNC: error in zerocopy");
     return false;

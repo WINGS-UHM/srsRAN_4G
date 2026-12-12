@@ -282,13 +282,19 @@ int ue::parse_args(const all_args_t& args_)
   args.stack.rrc.support_ca = (args.phy.nof_lte_carriers > 1);
 
   // Make sure fix sampling rate is set for SA mode
-  if (args.phy.nof_lte_carriers == 0 and not std::isnormal(args.rf.srate_hz)) {
+  if (args.phy.nof_lte_carriers == 0 && (!std::isnormal(args.rf.srate_hz) || args.rf.srate_hz <= 0)) {
     srsran::console("Error. NR Standalone PHY requires a fixed RF sampling rate.\n");
     return SRSRAN_ERROR;
   }
 
   // SA params
   if (args.phy.nof_lte_carriers == 0 && args.phy.nof_nr_carriers > 0) {
+    args.stack.rrc_nr.srate_hz = args.rf.srate_hz;
+    const auto& nr             = args.stack.rrc_nr;
+    if (nr.nof_prb == 0 || nr.nof_prb > args.phy.nr_max_nof_prb || args.phy.nr_max_nof_prb > SRSRAN_MAX_PRB_NR) {
+      srsran::console("Invalid NR bandwidth. Expected 1 <= nof_prb <= max_nof_prb <= %u.\n", SRSRAN_MAX_PRB_NR);
+      return SRSRAN_ERROR;
+    }
     // Update NAS-5G args
     args.stack.nas_5g.ia5g = args.stack.nas.eia;
     args.stack.nas_5g.ea5g = args.stack.nas.eea;

@@ -8,7 +8,7 @@
 # freq_offset: Uplink and Downlink optional frequency offset (in Hz)
 # tx_gain: Transmit gain (dB).
 # rx_gain: Optional receive gain (dB). If disabled, AGC if enabled
-# srate: Optional fixed sampling rate (Hz), corresponding to cell bandwidth. Must be set for 5G-SA.
+# srate: Fixed sampling rate (Hz). Required for 5G SA unless derived from the n78 grid.
 #
 # nof_antennas:       Number of antennas per carrier (all carriers have the same number of antennas)
 # device_name:        Device driver family. Supported options: "auto" (uses first found), "UHD" or "bladeRF"
@@ -63,12 +63,22 @@ dl_earfcn = 3350
 # NR RAT configuration
 #
 # Optional parameters:
-# bands:           List of support NR bands seperated by a comma (default 78)
+# bands:           List of supported NR bands separated by a comma (default 3)
 # nof_carriers:    Number of NR carriers (must be at least 1 for NR support)
 #####################################################################
 [rat.nr]
 # bands = 78
 # nof_carriers = 0
+
+# n78 SA example. Set rat.eutra.nof_carriers to 0 and rat.nr.nof_carriers to 1.
+# The initial common SCS is 15 or 30 kHz. RRC can activate a 60 kHz data BWP.
+# channel_bandwidth_mhz derives nof_prb and a sampling rate if rf.srate is omitted.
+# Leave ssb_nr_arfcn unset to search the n78 raster, or use the value reported by the gNB.
+# dl_nr_arfcn = 636666
+# channel_bandwidth_mhz = 20
+# scs = 30
+# ssb_scs = 30
+# ssb_nr_arfcn = 636384
 
 #####################################################################
 # Packet capture configuration

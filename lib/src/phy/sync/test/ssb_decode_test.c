@@ -146,6 +146,12 @@ static int test_case_true(srsran_ssb_t* ssb)
   ssb_cfg.scs              = ssb_scs;
   ssb_cfg.pattern          = ssb_pattern;
 
+  if (ssb_pattern == SRSRAN_SSB_PATTERN_C && ssb_scs == srsran_subcarrier_spacing_30kHz) {
+    // Search a different raster point first. Both candidates use the same correlation FFT size.
+    srsran_ssb_cfg_t other = ssb_cfg;
+    other.ssb_freq_hz += other.ssb_freq_hz < carrier_freq_hz ? 1.44e6 : -1.44e6;
+    TESTASSERT(srsran_ssb_set_cfg(ssb, &other) == SRSRAN_SUCCESS);
+  }
   TESTASSERT(srsran_ssb_set_cfg(ssb, &ssb_cfg) == SRSRAN_SUCCESS);
 
   // For each PCI...

@@ -27,6 +27,7 @@
 #include "srsran/radio/rf_buffer.h"
 #include "srsran/radio/rf_timestamp.h"
 #include "srsran/srsran.h"
+#include <atomic>
 
 namespace srsue {
 namespace nr {
@@ -50,6 +51,9 @@ public:
 
   int set_sync_cfg(const srsran_ue_sync_nr_cfg_t& cfg);
 
+  /// Update the SSB period from SIB1 without restarting SFN synchronization.
+  void set_ssb_periodicity(uint32_t period_ms) { ssb_periodicity_ms = period_ms; }
+
   int  recv_callback(srsran::rf_buffer_t& rf_buffer, srsran_timestamp_t* timestamp);
   bool run_sfn_sync(cf_t* buffer);
   bool run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t& timestamp);
@@ -58,6 +62,7 @@ public:
   uint32_t get_subframe_idx() const;
 
 private:
+  std::atomic<uint32_t>        ssb_periodicity_ms{0};
   const static int             MIN_TTI_JUMP = 1;    ///< Time gap reported to stack after receiving subframe
   const static int             MAX_TTI_JUMP = 1000; ///< Maximum time gap tolerance in RF stream metadata
   srslog::basic_logger&        logger;

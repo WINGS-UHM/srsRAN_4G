@@ -216,6 +216,11 @@ static int srsran_dmrs_sch_put_symbol(srsran_dmrs_sch_t*           q,
   srsran_sequence_state_t sequence_state = {};
   srsran_sequence_state_init(&sequence_state, cinit);
 
+  // TS 38.211 sections 6.4.1.1 and 7.4.1.1. Count pilots from common RB zero except for SIB1 (CORESET zero).
+  if (grant->rnti_type != srsran_rnti_type_si) {
+    prb_skip = q->carrier.start;
+  }
+
   // Iterate over PRBs
   for (uint32_t prb_idx = 0; prb_idx < q->carrier.nof_prb; prb_idx++) {
     // If the PRB is used for PDSCH transmission count
@@ -704,6 +709,11 @@ static int srsran_dmrs_sch_get_symbol(srsran_dmrs_sch_t*           q,
   // Initialise sequence
   srsran_sequence_state_t sequence_state = {};
   srsran_sequence_state_init(&sequence_state, cinit);
+
+  // TS 38.211 sections 6.4.1.1 and 7.4.1.1. Count pilots from common RB zero except for SIB1 (CORESET zero).
+  if (grant->rnti_type != srsran_rnti_type_si) {
+    prb_skip = q->carrier.start;
+  }
 
   // Iterate over PRBs
   for (uint32_t prb_idx = 0; prb_idx < q->carrier.nof_prb; prb_idx++) {

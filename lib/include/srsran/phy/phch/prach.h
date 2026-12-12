@@ -130,6 +130,23 @@ typedef struct SRSRAN_API {
 ///@brief Maximum number of subframe number candidates for PRACH NR configuration
 #define PRACH_NR_CFG_MAX_NOF_SF 10
 
+typedef enum {
+  SRSRAN_PRACH_NR_0 = 0,
+  SRSRAN_PRACH_NR_1,
+  SRSRAN_PRACH_NR_2,
+  SRSRAN_PRACH_NR_3,
+  SRSRAN_PRACH_NR_A1,
+  SRSRAN_PRACH_NR_A2,
+  SRSRAN_PRACH_NR_A3,
+  SRSRAN_PRACH_NR_B1,
+  SRSRAN_PRACH_NR_B4,
+  SRSRAN_PRACH_NR_C0,
+  SRSRAN_PRACH_NR_C2,
+  SRSRAN_PRACH_NR_A1_B1,
+  SRSRAN_PRACH_NR_A2_B2,
+  SRSRAN_PRACH_NR_A3_B3,
+} srsran_prach_nr_format_t;
+
 /**
  * @brief PRACH configuration for NR as described in TS 38.211 Tables 6.3.3.2-2, 6.3.3.2-3 and 6.3.3.2-4
  */
@@ -139,7 +156,10 @@ typedef struct {
   uint32_t y;
   uint32_t subframe_number[PRACH_NR_CFG_MAX_NOF_SF];
   uint32_t nof_subframe_number;
-  uint32_t starting_symbol; // subframe number
+  uint32_t starting_symbol; ///< Relative to the 15 kHz subframe for long formats, to the PRACH slot otherwise.
+  uint32_t nof_prach_slots;
+  uint32_t nof_occasions;
+  uint32_t duration; ///< Duration of one short occasion in OFDM symbols.
 } prach_nr_config_t;
 
 typedef enum SRSRAN_API {
@@ -218,6 +238,22 @@ SRSRAN_API int srsran_prach_init(srsran_prach_t* p, uint32_t max_N_ifft_ul);
 SRSRAN_API int srsran_prach_set_cfg(srsran_prach_t* p, srsran_prach_cfg_t* cfg, uint32_t nof_prb);
 
 SRSRAN_API int srsran_prach_gen(srsran_prach_t* p, uint32_t seq_index, uint32_t freq_offset, cf_t* signal);
+
+/// Find the first PRACH occasion entirely within the UL symbols of this FR1 TDD slot.
+SRSRAN_API bool srsran_prach_nr_tdd_occasion(const srsran_duplex_config_nr_t* duplex,
+                                             srsran_subcarrier_spacing_t      scs,
+                                             uint32_t                         config_idx,
+                                             uint32_t                         slot_idx,
+                                             uint32_t*                        start_symbol);
+
+/// Generate an unrestricted FR1 TDD preamble including the samples before start_symbol. Returns the length in samples.
+SRSRAN_API int srsran_prach_nr_tdd_gen(const srsran_carrier_nr_t* carrier,
+                                       const srsran_prach_cfg_t*  cfg,
+                                       uint32_t                   slot_idx,
+                                       uint32_t                   start_symbol,
+                                       uint32_t                   preamble_idx,
+                                       cf_t*                      signal,
+                                       uint32_t                   signal_len);
 
 /// Check the slot-start occasion for FR1 unpaired PRACH configuration 159.
 SRSRAN_API bool srsran_prach_nr_b4_is_occasion(const srsran_duplex_config_nr_t* duplex,

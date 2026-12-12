@@ -103,7 +103,9 @@ int srsran_ue_dl_nr_init(srsran_ue_dl_nr_t* q, cf_t* input[SRSRAN_MAX_PORTS], co
   for (uint32_t i = 0; i < q->nof_rx_antennas; i++) {
     fft_cfg.in_buffer  = input[i];
     fft_cfg.out_buffer = q->sf_symbols[i];
-    srsran_ofdm_rx_init_cfg(&q->fft[i], &fft_cfg);
+    if (srsran_ofdm_rx_init_cfg(&q->fft[i], &fft_cfg) != SRSRAN_SUCCESS) {
+      return SRSRAN_ERROR;
+    }
   }
 
   if (srsran_dmrs_sch_init(&q->dmrs_pdsch, true) < SRSRAN_SUCCESS) {
@@ -152,6 +154,10 @@ void srsran_ue_dl_nr_free(srsran_ue_dl_nr_t* q)
 
 int srsran_ue_dl_nr_set_carrier(srsran_ue_dl_nr_t* q, const srsran_carrier_nr_t* carrier)
 {
+  uint32_t fft_size = srsran_carrier_nr_fft_size(carrier);
+  if (q == NULL || fft_size == 0) {
+    return SRSRAN_ERROR_INVALID_INPUTS;
+  }
   if (srsran_pdsch_nr_set_carrier(&q->pdsch, carrier) < SRSRAN_SUCCESS) {
     return SRSRAN_ERROR;
   }
@@ -167,13 +173,15 @@ int srsran_ue_dl_nr_set_carrier(srsran_ue_dl_nr_t* q, const srsran_carrier_nr_t*
   }
 
   if (carrier->nof_prb != q->carrier.nof_prb || carrier->scs != q->carrier.scs ||
+      carrier->grid_offset != q->carrier.grid_offset || fft_size != q->fft[0].cfg.symbol_sz ||
       carrier->dl_center_frequency_hz != q->carrier.dl_center_frequency_hz) {
     for (uint32_t i = 0; i < q->nof_rx_antennas; i++) {
       srsran_ofdm_cfg_t cfg     = {};
       cfg.nof_prb               = carrier->nof_prb;
-      cfg.symbol_sz             = srsran_min_symbol_sz_rb(carrier->nof_prb);
+      cfg.symbol_sz             = fft_size;
       cfg.cp                    = SRSRAN_CP_NORM;
-      cfg.nr_30khz              = carrier->scs == srsran_subcarrier_spacing_30kHz;
+      cfg.nr_scs                = carrier->scs;
+      cfg.grid_offset           = carrier->grid_offset;
       cfg.in_buffer             = q->fft[i].cfg.in_buffer;
       cfg.out_buffer            = q->sf_symbols[i];
       cfg.keep_dc               = true;
@@ -231,6 +239,7 @@ void srsran_ue_dl_nr_estimate_fft(srsran_ue_dl_nr_t* q, const srsran_slot_cfg_t*
 
   // OFDM demodulation
   for (uint32_t i = 0; i < q->nof_rx_antennas; i++) {
+    srsran_ofdm_set_nr_slot(&q->fft[i], slot_cfg->idx);
     srsran_ofdm_rx_sf(&q->fft[i]);
   }
 

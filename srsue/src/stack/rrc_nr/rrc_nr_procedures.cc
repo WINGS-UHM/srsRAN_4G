@@ -20,6 +20,7 @@
  */
 
 #include "srsue/hdr/stack/rrc_nr/rrc_nr_procedures.h"
+#include "srsran/common/band_helper.h"
 #include "srsran/common/standard_streams.h"
 
 #define Error(fmt, ...) rrc_handle.logger.error("Proc \"%s\" - " fmt, name(), ##__VA_ARGS__)
@@ -107,9 +108,11 @@ proc_outcome_t rrc_nr::connection_reconf_no_ho_proc::init(const reconf_initiator
     }
   }
 
-  // only send reconfig complete in SA mode
-  if (rrc_handle.rrc_eutra == nullptr) {
-    rrc_handle.send_rrc_reconfig_complete();
+  // A TDD bandwidth part is usable only after the PHY has switched all slot workers.
+  bool wait_for_phy = rrc_handle.previous_tdd_cfg != nullptr;
+  transaction_id    = rrc_nr_reconf.rrc_transaction_id;
+  if (rrc_handle.rrc_eutra == nullptr && !wait_for_phy) {
+    rrc_handle.send_rrc_reconfig_complete(transaction_id);
   }
 
   // Handle NAS messages
@@ -129,7 +132,7 @@ proc_outcome_t rrc_nr::connection_reconf_no_ho_proc::init(const reconf_initiator
     }
   }
 
-  return proc_outcome_t::success;
+  return wait_for_phy ? proc_outcome_t::yield : proc_outcome_t::success;
 }
 
 proc_outcome_t rrc_nr::connection_reconf_no_ho_proc::react(const bool& config_complete)
@@ -139,12 +142,9 @@ proc_outcome_t rrc_nr::connection_reconf_no_ho_proc::react(const bool& config_co
     return proc_outcome_t::error;
   }
 
-  // TODO phy ctrl
-  // in case there are scell to configure, wait for second phy configuration
-  // if (not rrc_ptr->phy_ctrl->is_config_pending()) {
-  //   return proc_outcome_t::yield;
-  // }
-
+  if (rrc_handle.rrc_eutra == nullptr) {
+    rrc_handle.send_rrc_reconfig_complete(transaction_id);
+  }
   Info("Reconfig NR return successful");
   return proc_outcome_t::success;
 }
@@ -377,14 +377,49 @@ proc_outcome_t rrc_nr::cell_selection_proc::init()
   Info("Starting...");
   state = state_t::phy_cell_search;
 
-  // TODO: add full cell selection
-  // Start cell search
+  const auto& carrier = rrc_handle.phy_cfg.carrier;
+  const auto& args    = rrc_handle.args;
+  ssb_candidates.clear();
+  candidate_index = 0;
+  if (args.ssb_nr_arfcn == 0 && args.supported_bands_nr.size() == 1 && args.supported_bands_nr.front() == 78) {
+    // Limit the search to complete SSBs in the tuned carrier. No RF retune is required between candidates.
+    double grid_hz = carrier.nof_prb * SRSRAN_NRE * SRSRAN_SUBC_SPACING_NR(carrier.scs);
+    double ssb_hz  = SRSRAN_SSB_BW_SUBC * SRSRAN_SUBC_SPACING_NR(args.ssb_scs);
+    auto   raster  = srsran_band_helper().get_sync_raster(78, args.ssb_scs);
+    for (; !raster.end(); raster.next()) {
+      double frequency = raster.get_frequency();
+      if (frequency > carrier.dl_center_frequency_hz + (grid_hz - ssb_hz) / 2) {
+        break;
+      }
+      if (raster.in_band() && frequency >= carrier.dl_center_frequency_hz - (grid_hz - ssb_hz) / 2) {
+        ssb_candidates.push_back(frequency);
+      }
+    }
+  } else {
+    ssb_candidates.push_back(carrier.ssb_center_freq_hz);
+  }
+  return start_next_search();
+}
+
+proc_outcome_t rrc_nr::cell_selection_proc::start_next_search()
+{
+  // Cover the usual 20 ms burst period first. Retry with a full 160 ms period on sparse cells.
+  const bool scan       = rrc_handle.args.ssb_nr_arfcn == 0 && ssb_candidates.size() > 1;
+  const bool first_pass = candidate_index < ssb_candidates.size();
+  if (!first_pass && (!scan || candidate_index >= 2 * ssb_candidates.size())) {
+    Info("No SSB found within the configured carrier");
+    return proc_outcome_t::error;
+  }
+  rrc_handle.phy_cfg.carrier.ssb_center_freq_hz    = ssb_candidates[candidate_index++ % ssb_candidates.size()];
   phy_interface_rrc_nr::cell_search_args_t cs_args = {};
   cs_args.center_freq_hz                           = rrc_handle.phy_cfg.carrier.dl_center_frequency_hz;
   cs_args.ssb_freq_hz                              = rrc_handle.phy_cfg.carrier.ssb_center_freq_hz;
   cs_args.ssb_scs                                  = rrc_handle.phy_cfg.ssb.scs;
   cs_args.ssb_pattern                              = rrc_handle.phy_cfg.ssb.pattern;
   cs_args.duplex_mode                              = rrc_handle.phy_cfg.duplex.mode;
+  if (cs_args.duplex_mode == SRSRAN_DUPLEX_MODE_TDD) {
+    cs_args.duration_ms = scan && first_pass ? 22 : 162;
+  }
   if (not rrc_handle.phy->start_cell_search(cs_args)) {
     Error("Failed to initiate Cell Search.");
     return proc_outcome_t::error;
@@ -540,8 +575,12 @@ proc_outcome_t rrc_nr::cell_selection_proc::react(const bool sib1_found)
     return proc_outcome_t::yield;
   }
 
-  Info("SIB1 acquired successfully");
   rrc_handle.mac->bcch_search(false);
+  if (!sib1_found) {
+    Error("Could not apply SIB1 configuration");
+    return proc_outcome_t::error;
+  }
+  Info("SIB1 acquired successfully");
 
   return proc_outcome_t::success;
 }
@@ -557,7 +596,7 @@ proc_outcome_t rrc_nr::cell_selection_proc::react(const rrc_interface_phy_nr::ce
   if (phy_search_result.cell_found) {
     return handle_cell_search_result(phy_search_result);
   }
-  return proc_outcome_t::error;
+  return start_next_search();
 }
 
 void rrc_nr::cell_selection_proc::then(const cell_selection_complete_ev& proc_result) const

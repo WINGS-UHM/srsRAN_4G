@@ -253,10 +253,106 @@ uint32_t srsran_min_symbol_sz_rb(uint32_t nof_prb)
   return 0;
 }
 
+// TS 38.104 Table 5.3.2-1. Columns are the channel bandwidth and PRBs at 15, 30 and 60 kHz.
+static const uint16_t fr1_bandwidths[][4] = {{5, 25, 11, 0},
+                                             {10, 52, 24, 11},
+                                             {15, 79, 38, 18},
+                                             {20, 106, 51, 24},
+                                             {25, 133, 65, 31},
+                                             {30, 160, 78, 38},
+                                             {35, 188, 92, 44},
+                                             {40, 216, 106, 51},
+                                             {45, 242, 119, 58},
+                                             {50, 270, 133, 65},
+                                             {60, 0, 162, 79},
+                                             {70, 0, 189, 93},
+                                             {80, 0, 217, 107},
+                                             {90, 0, 245, 121},
+                                             {100, 0, 273, 135}};
+
+uint32_t srsran_fr1_nof_prb(uint32_t bandwidth_mhz, srsran_subcarrier_spacing_t scs)
+{
+  for (uint32_t i = 0; i < sizeof(fr1_bandwidths) / sizeof(fr1_bandwidths[0]); ++i) {
+    if (fr1_bandwidths[i][0] == bandwidth_mhz && (uint32_t)scs <= srsran_subcarrier_spacing_60kHz) {
+      return fr1_bandwidths[i][1 + scs];
+    }
+  }
+  return 0;
+}
+
+uint32_t srsran_fr1_bandwidth_mhz(uint32_t nof_prb, srsran_subcarrier_spacing_t scs)
+{
+  if (nof_prb == 0 || (uint32_t)scs > srsran_subcarrier_spacing_60kHz) {
+    return 0;
+  }
+  for (uint32_t i = 0; i < sizeof(fr1_bandwidths) / sizeof(fr1_bandwidths[0]); ++i) {
+    if (fr1_bandwidths[i][1 + scs] == nof_prb) {
+      return fr1_bandwidths[i][0];
+    }
+  }
+  return 0;
+}
+
+uint32_t srsran_carrier_nr_fft_size(const srsran_carrier_nr_t* carrier)
+{
+  if (carrier == NULL || carrier->nof_prb == 0 || carrier->nof_prb > SRSRAN_MAX_PRB_NR) {
+    return 0;
+  }
+  uint32_t size = carrier->fft_size ? carrier->fft_size : srsran_min_symbol_sz_rb(carrier->nof_prb);
+  if (size % 128 != 0 || !isfinite(carrier->grid_offset) ||
+      2 * carrier->grid_offset != truncf(2 * carrier->grid_offset) ||
+      (carrier->grid_offset != truncf(carrier->grid_offset) && carrier->scs != srsran_subcarrier_spacing_60kHz) ||
+      size < carrier->nof_prb * SRSRAN_NRE + 2 * fabsf(carrier->grid_offset)) {
+    return 0;
+  }
+  return size;
+}
+
+bool srsran_carrier_nr_set_srate(srsran_carrier_nr_t* carrier, double srate_hz)
+{
+  if (carrier == NULL) {
+    return false;
+  }
+  int fft_size = srsran_symbol_sz_from_srate(srate_hz, carrier->scs);
+  if (fft_size <= 0) {
+    return false;
+  }
+  srsran_carrier_nr_t candidate = *carrier;
+  candidate.fft_size            = fft_size;
+  if (srsran_carrier_nr_fft_size(&candidate) == 0) {
+    return false;
+  }
+  carrier->fft_size = fft_size;
+  return true;
+}
+
+uint32_t srsran_symbol_offset_nr(uint32_t symbol, srsran_subcarrier_spacing_t scs, uint32_t fft_size)
+{
+  if ((uint32_t)scs > SRSRAN_NR_MAX_NUMEROLOGY) {
+    return 0;
+  }
+
+  // TS 38.211 section 5.3.1. The CP extension occurs every half subframe regardless of numerology.
+  uint32_t nof_long_cp = SRSRAN_CEIL(symbol, SRSRAN_EXT_CP_SYMBOL(scs));
+  uint64_t units       = (2048U + 144U) * (uint64_t)symbol + (16U << scs) * nof_long_cp;
+  return (uint32_t)((units * fft_size) / 2048U);
+}
+
+uint32_t srsran_slot_len_nr(uint32_t slot, srsran_subcarrier_spacing_t scs, uint32_t fft_size)
+{
+  if ((uint32_t)scs > SRSRAN_NR_MAX_NUMEROLOGY) {
+    return 0;
+  }
+  uint32_t first = (slot % SRSRAN_NSLOTS_PER_SF_NR(scs)) * SRSRAN_NSYMB_PER_SLOT_NR;
+  return srsran_symbol_offset_nr(first + SRSRAN_NSYMB_PER_SLOT_NR, scs, fft_size) -
+         srsran_symbol_offset_nr(first, scs, fft_size);
+}
+
 int srsran_symbol_sz_from_srate(double srate_hz, srsran_subcarrier_spacing_t scs)
 {
   // Make sure srate is valid
-  if (!isnormal(srate_hz) || srate_hz < 0.0) {
+  if (!isnormal(srate_hz) || srate_hz < 0.0 || srate_hz > UINT32_MAX || srate_hz != floor(srate_hz) ||
+      (uint32_t)scs > SRSRAN_NR_MAX_NUMEROLOGY) {
     return SRSRAN_ERROR;
   }
 
@@ -276,7 +372,7 @@ int srsran_symbol_sz_from_srate(double srate_hz, srsran_subcarrier_spacing_t scs
   uint32_t symbol_sz = srate_int_hz / scs_int_hz;
 
   // Verify the symbol size can have an integer cyclic prefix size
-  if ((symbol_sz * 144U) % 2048 != 0 && (symbol_sz * (16U << (uint32_t)scs)) % 2048 != 0) {
+  if (symbol_sz % 128U != 0) {
     ERROR("The sampling rate %.2f MHz with subcarrrier spacing %d kHz", srate_hz / 1e6, scs_int_hz / 1000);
     return SRSRAN_ERROR;
   }
@@ -313,85 +409,61 @@ float srsran_symbol_distance_s(uint32_t l0, uint32_t l1, srsran_subcarrier_spaci
   return srsran_symbol_offset_s(l1, scs) - srsran_symbol_offset_s(l0, scs);
 }
 
-static bool tdd_nr_is_dl(const srsran_tdd_config_nr_t* cfg, uint32_t numerology, uint32_t slot_idx)
+static uint32_t tdd_nr_period_slots(const srsran_tdd_pattern_t* pattern, uint32_t numerology)
 {
-  // Prevent zero division
-  if (cfg->pattern1.period_ms == 0 && cfg->pattern2.period_ms == 0) {
-    return false;
+  uint32_t us = pattern->period_us ? pattern->period_us : 1000U * pattern->period_ms;
+  return (us << numerology) / 1000U;
+}
+
+// Return the number of DL or UL symbols on the active grid. Counts in the broadcast pattern use the reference SCS.
+static uint32_t tdd_nr_symbols(const srsran_duplex_config_nr_t* cfg, uint32_t numerology, uint32_t slot_idx, bool ul)
+{
+  if (cfg == NULL || numerology > SRSRAN_NR_MAX_NUMEROLOGY) {
+    return 0;
+  }
+  if (cfg->mode != SRSRAN_DUPLEX_MODE_TDD) {
+    return SRSRAN_NSYMB_PER_SLOT_NR;
   }
 
-  // Calculate slot index within the TDD overall period
-  uint32_t slot_x_ms       = 1U << numerology; // Number of slots per millisecond
-  uint32_t period_sum      = (cfg->pattern1.period_ms + cfg->pattern2.period_ms) * slot_x_ms; // Total perdiod sum
-  uint32_t slot_idx_period = slot_idx % period_sum; // Slot index within the period
-
-  // Select pattern
-  const srsran_tdd_pattern_t* pattern = &cfg->pattern1;
-  if ((slot_idx_period >= cfg->pattern1.period_ms * slot_x_ms)) {
-    pattern = &cfg->pattern2;
-    slot_idx_period -= cfg->pattern1.period_ms * slot_x_ms; // Remove pattern 1 offset
+  const srsran_tdd_config_nr_t* tdd     = &cfg->tdd;
+  uint32_t                      period1 = tdd_nr_period_slots(&tdd->pattern1, numerology);
+  uint32_t                      period2 = tdd_nr_period_slots(&tdd->pattern2, numerology);
+  if (period1 + period2 == 0) {
+    return 0;
+  }
+  uint32_t                    slot    = slot_idx % (period1 + period2);
+  const srsran_tdd_pattern_t* pattern = slot < period1 ? &tdd->pattern1 : &tdd->pattern2;
+  uint32_t                    period  = slot < period1 ? period1 : period2;
+  if (slot >= period1) {
+    slot -= period1;
   }
 
-  // Check DL boundaries
-  return (slot_idx_period < pattern->nof_dl_slots ||
-          (slot_idx_period == pattern->nof_dl_slots && pattern->nof_dl_symbols != 0));
+  uint32_t scs_hz = SRSRAN_SUBC_SPACING_NR(numerology);
+  uint32_t ref_hz = tdd->reference_scs_hz ? tdd->reference_scs_hz : scs_hz;
+  if (scs_hz < ref_hz || scs_hz % ref_hz != 0) {
+    return 0;
+  }
+
+  uint32_t full_slots = ul ? pattern->nof_ul_slots : pattern->nof_dl_slots;
+  uint32_t symbols    = ul ? pattern->nof_ul_symbols : pattern->nof_dl_symbols;
+  uint32_t available  = (full_slots * SRSRAN_NSYMB_PER_SLOT_NR + symbols) * (scs_hz / ref_hz);
+  uint32_t offset     = (ul ? period - 1U - slot : slot) * SRSRAN_NSYMB_PER_SLOT_NR;
+  return available > offset ? SRSRAN_MIN(available - offset, SRSRAN_NSYMB_PER_SLOT_NR) : 0;
 }
 
 bool srsran_duplex_nr_is_dl(const srsran_duplex_config_nr_t* cfg, uint32_t numerology, uint32_t slot_idx)
-
 {
-  // Protect NULL pointer access
-  if (cfg == NULL) {
-    return false;
-  }
-
-  // In case of TDD
-  if (cfg->mode == SRSRAN_DUPLEX_MODE_TDD) {
-    return tdd_nr_is_dl(&cfg->tdd, numerology, slot_idx);
-  }
-
-  return true;
+  return tdd_nr_symbols(cfg, numerology, slot_idx, false) != 0;
 }
 
-static bool tdd_nr_is_ul(const srsran_tdd_config_nr_t* cfg, uint32_t numerology, uint32_t slot_idx)
+uint32_t srsran_duplex_nr_ul_symbols(const srsran_duplex_config_nr_t* cfg, uint32_t numerology, uint32_t slot_idx)
 {
-  // Prevent zero division
-  if (cfg->pattern1.period_ms == 0 && cfg->pattern2.period_ms == 0) {
-    return false;
-  }
-
-  // Calculate slot index within the TDD overall period
-  uint32_t slot_x_ms       = 1U << numerology; // Number of slots per millisecond
-  uint32_t period_sum      = (cfg->pattern1.period_ms + cfg->pattern2.period_ms) * slot_x_ms; // Total perdiod sum
-  uint32_t slot_idx_period = slot_idx % period_sum; // Slot index within the period
-
-  // Select pattern
-  const srsran_tdd_pattern_t* pattern = &cfg->pattern1;
-  if ((slot_idx_period >= cfg->pattern1.period_ms * slot_x_ms)) {
-    pattern = &cfg->pattern2;
-    slot_idx_period -= cfg->pattern1.period_ms * slot_x_ms; // Remove pattern 1 offset
-  }
-
-  // Calculate slot in which UL starts
-  uint32_t start_ul = (pattern->period_ms * slot_x_ms - pattern->nof_ul_slots) - 1;
-
-  // Check UL boundaries
-  return (slot_idx_period > start_ul || (slot_idx_period == start_ul && pattern->nof_ul_symbols != 0));
+  return tdd_nr_symbols(cfg, numerology, slot_idx, true);
 }
 
 bool srsran_duplex_nr_is_ul(const srsran_duplex_config_nr_t* cfg, uint32_t numerology, uint32_t slot_idx)
 {
-  // Protect NULL pointer access
-  if (cfg == NULL) {
-    return false;
-  }
-
-  // In case of TDD
-  if (cfg->mode == SRSRAN_DUPLEX_MODE_TDD) {
-    return tdd_nr_is_ul(&cfg->tdd, numerology, slot_idx);
-  }
-
-  return true;
+  return srsran_duplex_nr_ul_symbols(cfg, numerology, slot_idx) != 0;
 }
 
 int srsran_carrier_to_cell(const srsran_carrier_nr_t* carrier, srsran_cell_t* cell)
@@ -840,6 +912,7 @@ bool srsran_carrier_nr_equal(const srsran_carrier_nr_t* a, const srsran_carrier_
   ret      = ret && (a->nof_prb == b->nof_prb);
   ret      = ret && (a->start == b->start);
   ret      = ret && (a->max_mimo_layers == b->max_mimo_layers);
+  ret      = ret && (a->fft_size == b->fft_size && a->grid_offset == b->grid_offset);
 
   return ret;
 }

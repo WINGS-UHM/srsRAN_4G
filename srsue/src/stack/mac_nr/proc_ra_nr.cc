@@ -105,7 +105,7 @@ bool proc_ra_nr::is_rar_opportunity(uint32_t tti)
   }
 
   bool in_window;
-  if (rach_cfg.slots_per_subframe == 1) {
+  if (rach_cfg.duplex.mode != SRSRAN_DUPLEX_MODE_TDD && rach_cfg.slots_per_subframe == 1) {
     in_window = ra_window_start > 0 && mac_nr::is_in_window(tti, &ra_window_start, &ra_window_length);
   } else {
     uint32_t slot_mod = 10240 * rach_cfg.slots_per_subframe;
@@ -190,7 +190,7 @@ void proc_ra_nr::ra_preamble_transmission()
                                    (preamble_transmission_counter - 1) * rach_cfg.powerRampingStep +
                                    power_offset_2step_ra;
   if (rach_cfg.nof_preambles) {
-    preamble_index = srsran_random_uniform_int_dist(random_gen, 0, rach_cfg.nof_preambles);
+    preamble_index = srsran_random_uniform_int_dist(random_gen, 0, rach_cfg.nof_preambles - 1);
   } else {
     preamble_index = 0;
   }
@@ -198,7 +198,9 @@ void proc_ra_nr::ra_preamble_transmission()
   // instruct the physical layer to transmit the Random Access Preamble using the selected PRACH occasion, corresponding
   // RA-RNTI (if available), PREAMBLE_INDEX, and PREAMBLE_RECEIVED_TARGET_POWER.
   phy->send_prach(prach_occasion, preamble_index, preamble_received_target_power);
-  prach_send_timer.set(PRACH_SEND_CALLBACK_TIMEOUT, [this](uint32_t tid) { timer_expired(tid); });
+  // The TDD PHY signals completion in the last slot of the preamble. Format 2 can span four subframes.
+  uint32_t timeout_ms = PRACH_SEND_CALLBACK_TIMEOUT + (rach_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD ? 4U : 0U);
+  prach_send_timer.set(timeout_ms, [this](uint32_t tid) { timer_expired(tid); });
   prach_send_timer.run();
   state = WAITING_FOR_PRACH_SENT;
 }
@@ -378,10 +380,16 @@ void proc_ra_nr::prach_sent(uint32_t tti, uint32_t s_id, uint32_t t_id, uint32_t
                     preamble_index,
                     rar_rnti,
                     tti);
-    // The legacy 15 kHz path uses a fixed delay. For higher SCS, open the slot-based
-    // window at the next slot and let the PHY monitor the available DL occasions.
+    // TS 38.321 section 5.1.4. The response window starts at the first DL opportunity after the preamble.
     uint32_t slots_per_sf = rach_cfg.slots_per_subframe;
     uint32_t delay_slots  = slots_per_sf == 1 ? 3 : 1;
+    if (rach_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD) {
+      auto scs    = slots_per_sf == 1 ? srsran_subcarrier_spacing_15kHz : srsran_subcarrier_spacing_30kHz;
+      delay_slots = 1;
+      while (delay_slots < 20 * slots_per_sf && !srsran_duplex_nr_is_dl(&rach_cfg.duplex, scs, tti + delay_slots)) {
+        ++delay_slots;
+      }
+    }
     uint32_t window_ms    = SRSRAN_CEIL(rach_cfg.ra_responseWindow + delay_slots, slots_per_sf);
     rar_timeout_timer.set(window_ms + 10, [this](uint32_t tid) { timer_expired(tid); });
     rar_timeout_timer.run();

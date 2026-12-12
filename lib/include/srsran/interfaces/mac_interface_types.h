@@ -23,6 +23,7 @@
 #define SRSRAN_MAC_INTERFACE_TYPES_H
 
 #include "rrc_interface_types.h"
+#include "srsran/phy/common/phy_common_nr.h"
 
 namespace srsran {
 
@@ -141,6 +142,7 @@ struct rach_cfg_nr_t {
   uint32_t ra_responseWindow;
   uint32_t ra_ContentionResolutionTimer;
   uint32_t slots_per_subframe; ///< Convert RAR slots to milliseconds for MAC timers.
+  srsran_duplex_config_nr_t duplex;             ///< Find the next DL slot for the RAR window on a TDD cell.
   uint32_t nof_preambles;
 
   rach_cfg_nr_t() { reset(); }
@@ -152,6 +154,9 @@ struct rach_cfg_nr_t {
     preambleTransMax            = 0;
     ra_responseWindow           = 0;
     slots_per_subframe          = 1;
+    duplex                       = {};
+    duplex.mode                  = SRSRAN_DUPLEX_MODE_FDD;
+    ra_ContentionResolutionTimer = 0;
     nof_preambles               = 0;
   }
 };

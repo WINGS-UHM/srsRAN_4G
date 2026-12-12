@@ -43,6 +43,7 @@ struct phr_cfg_s;
 
 // Phy
 struct tdd_ul_dl_cfg_common_s;
+struct bwp_s;
 struct phys_cell_group_cfg_s;
 struct search_space_s;
 struct search_space_s;
@@ -163,6 +164,11 @@ void fill_phy_pucch_cfg_common(const asn1::rrc_nr::pucch_cfg_common_s& pucch_cfg
 bool fill_phy_pucch_cfg(const asn1::rrc_nr::pucch_cfg_s& pucch_cfg, srsran_pucch_nr_hl_cfg_t* pucch);
 bool fill_phy_pucch_hl_cfg(const asn1::rrc_nr::pucch_cfg_s& pucch_cfg, srsran_pucch_nr_hl_cfg_t* pucch);
 bool fill_phy_pusch_cfg_common(const asn1::rrc_nr::pusch_cfg_common_s& pusch_cfg, srsran_sch_hl_cfg_nr_t* pusch);
+/// Select a normal CP TDD BWP pair on the SCS-specific carriers advertised by SIB1.
+bool make_phy_tdd_bwp(const asn1::rrc_nr::serving_cell_cfg_common_sib_s& cell,
+                      const asn1::rrc_nr::bwp_s&                         dl,
+                      const asn1::rrc_nr::bwp_s&                         ul,
+                      srsran_carrier_nr_t*                               carrier);
 void fill_phy_carrier_cfg(const asn1::rrc_nr::serving_cell_cfg_common_sib_s& serv_cell_cfg,
                           srsran_carrier_nr_t*                               carrier_nr);
 void fill_phy_ssb_cfg(const asn1::rrc_nr::serving_cell_cfg_common_sib_s& serv_cell_cfg, phy_cfg_nr_t::ssb_cfg_t* ssb);

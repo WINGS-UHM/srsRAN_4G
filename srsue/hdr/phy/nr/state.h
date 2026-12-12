@@ -37,8 +37,14 @@ namespace nr {
 
 inline uint32_t tx_delay_slots(srsran_subcarrier_spacing_t scs)
 {
-  // A 30 kHz slot is 0.5 ms. Leave time for K2=4 scheduling with subframe-sized RF receives.
-  return scs == srsran_subcarrier_spacing_30kHz ? 3 : FDD_HARQ_DELAY_DL_MS;
+  // The synchronizer receives one subframe at a time. Keep one additional slot for processing and TA.
+  return scs == srsran_subcarrier_spacing_15kHz ? FDD_HARQ_DELAY_DL_MS : SRSRAN_NSLOTS_PER_SF_NR(scs) + 1;
+}
+
+inline float ta_step_sec(srsran_subcarrier_spacing_t scs)
+{
+  // TS 38.213 section 4.2. The TA command unit is 16 * 64 * Tc / 2^mu.
+  return 16.0f * SRSRAN_LTE_TS / SRSRAN_NSLOTS_PER_SF_NR(scs);
 }
 
 inline uint32_t slot_add(srsran_subcarrier_spacing_t scs, uint32_t slot, uint32_t delay)
@@ -49,24 +55,32 @@ inline uint32_t slot_add(srsran_subcarrier_spacing_t scs, uint32_t slot, uint32_
 class state
 {
 private:
+  // A PUSCH time allocation can be 32 slots ahead, plus the Msg3 offset. Use a divisor of every SFN cycle.
+  static constexpr uint32_t nof_pending_slots = 64;
   struct pending_ul_grant_t {
+    uint32_t            slot;
     bool                enable;
     uint32_t            pid;
     srsran_sch_cfg_nr_t sch_cfg;
   };
-  srsran::circular_array<pending_ul_grant_t, TTIMOD_SZ> pending_ul_grant = {};
+  srsran::circular_array<pending_ul_grant_t, nof_pending_slots> pending_ul_grant = {};
   mutable std::mutex                                    pending_ul_grant_mutex;
 
   struct pending_dl_grant_t {
+    uint32_t                   slot;
     bool                       enable;
     uint32_t                   pid;
     srsran_sch_cfg_nr_t        sch_cfg;
     srsran_harq_ack_resource_t ack_resource;
   };
-  srsran::circular_array<pending_dl_grant_t, TTIMOD_SZ> pending_dl_grant = {};
+  srsran::circular_array<pending_dl_grant_t, nof_pending_slots> pending_dl_grant = {};
   mutable std::mutex                                    pending_dl_grant_mutex;
 
-  srsran::circular_array<srsran_pdsch_ack_nr_t, TTIMOD_SZ> pending_ack = {};
+  struct pending_ack_t {
+    uint32_t              slot;
+    srsran_pdsch_ack_nr_t ack;
+  };
+  srsran::circular_array<pending_ack_t, nof_pending_slots> pending_ack = {};
   mutable std::mutex                                       pending_ack_mutex;
 
   /// Metrics section
@@ -144,6 +158,7 @@ public:
 
     // Save entry
     pending_ul_grant_t& pending_grant = pending_ul_grant[tti_tx];
+    pending_grant.slot                = tti_tx;
     pending_grant.sch_cfg             = pusch_cfg;
     pending_grant.pid                 = dci_ul.pid;
     pending_grant.enable              = true;
@@ -165,7 +180,7 @@ public:
     pending_ul_grant_t& pending_grant = pending_ul_grant[tti_tx];
 
     // If the entry is not active, just return
-    if (!pending_grant.enable) {
+    if (!pending_grant.enable || pending_grant.slot != tti_tx) {
       return false;
     }
 
@@ -213,6 +228,7 @@ public:
 
     // Save entry
     pending_dl_grant_t& pending_grant = pending_dl_grant[tti_rx];
+    pending_grant.slot                = tti_rx;
     pending_grant.sch_cfg             = pdsch_cfg;
     pending_grant.ack_resource        = ack_resource;
     pending_grant.pid                 = dci_dl.pid;
@@ -239,7 +255,7 @@ public:
     pending_dl_grant_t& pending_grant = pending_dl_grant[tti_rx];
 
     // If the entry is not active, just return
-    if (!pending_grant.enable) {
+    if (!pending_grant.enable || pending_grant.slot != tti_rx) {
       return false;
     }
 
@@ -277,8 +293,13 @@ public:
     std::lock_guard<std::mutex> lock(pending_ack_mutex);
 
     // Select UL transmission time resource
-    srsran_pdsch_ack_nr_t& ack = pending_ack[tti_tx];
-    ack.nof_cc                 = 1;
+    auto& entry = pending_ack[tti_tx];
+    if (entry.slot != tti_tx) {
+      entry.slot = tti_tx;
+      entry.ack  = {};
+    }
+    auto& ack  = entry.ack;
+    ack.nof_cc = 1;
 
     // Insert PDSCH transmission information
     if (srsran_harq_ack_insert_m(&ack, &ack_m) < SRSRAN_SUCCESS) {
@@ -292,10 +313,11 @@ public:
     std::lock_guard<std::mutex> lock(pending_ack_mutex);
 
     // Select UL transmission time resource
-    srsran_pdsch_ack_nr_t& ack = pending_ack[tti_tx];
+    auto& entry = pending_ack[tti_tx];
+    auto& ack   = entry.ack;
 
     // No pending grant was set
-    if (ack.nof_cc == 0) {
+    if (entry.slot != tti_tx || ack.nof_cc == 0) {
       return false;
     }
 
@@ -357,14 +379,20 @@ public:
     uint32_t sr_count_all      = (uint32_t)n; // Number of opportunities in this TTI
     uint32_t sr_count_positive = 0;
 
+    bool ul_grant_pending = false;
+    if (sr_count_all > 0) {
+      std::lock_guard<std::mutex> lock(pending_ul_grant_mutex);
+      uint32_t                    slot = slot_add(cfg.carrier.scs, tti, tx_delay_slots(cfg.carrier.scs));
+      ul_grant_pending                 = pending_ul_grant[slot].enable && pending_ul_grant[slot].slot == slot;
+    }
+
     // Iterate all opportunities and check if there is a pending SR
     for (uint32_t i = 0; i < sr_count_all; i++) {
       // Extract SR identifier
       uint32_t sr_id = cfg.pucch.sr_resources[sr_resource_id[i]].sr_id;
 
       // Check if the SR resource ID is pending
-      if (args.fixed_sr.count(sr_id) > 0 ||
-          stack->sr_opportunity(tti, sr_id, false, pending_ul_grant[slot_add(cfg.carrier.scs, tti, tx_delay_slots(cfg.carrier.scs))].enable)) {
+      if (args.fixed_sr.count(sr_id) > 0 || stack->sr_opportunity(tti, sr_id, false, ul_grant_pending)) {
         // Count it as present
         sr_count_positive++;
       }

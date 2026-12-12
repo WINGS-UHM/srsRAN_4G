@@ -41,7 +41,12 @@ private:
   uint32_t                                 prach_sf_count     = 0;
   cf_t*                                    prach_ptr          = nullptr;
   float                                    prach_target_power = 0.0f;
-  std::vector<cf_t>                        short_prach;
+  // NR preambles may start partway through a slot or span multiple slots.
+  std::vector<cf_t>                        nr_prach;
+  uint32_t                                 nr_prach_offset    = 0;
+  uint32_t                                 nr_prach_symbol    = 0;
+  uint32_t                                 nr_prach_slot      = 0;
+  uint32_t                                 next_tx_slot       = 0;
   uint32_t                                 sf_sz              = 0;
   srsran::phy_cfg_nr_t                     cfg{};
   std::vector<bool>                        pending_cfgs;
@@ -63,7 +68,7 @@ public:
                            std::array<uint8_t, SRSRAN_RAR_UL_GRANT_NBITS> array,
                            uint16_t                                       rnti,
                            srsran_rnti_type_t                             rnti_type);
-  bool       set_config(const srsran::phy_cfg_nr_t& cfg);
+  bool       set_config(const srsran::phy_cfg_nr_t& cfg, bool immediate = false);
   bool       has_valid_sr_resource(uint32_t sr_id);
   void       clear_pending_grants();
   void       get_metrics(phy_metrics_t& m);

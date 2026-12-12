@@ -225,9 +225,44 @@ static int test_mix()
   return SRSRAN_SUCCESS;
 }
 
+static int test_bwp_offset(void)
+{
+  srsran_carrier_nr_t active                          = {};
+  active.nof_prb                                      = 24;
+  active.start                                        = 36;
+  srsran_csi_rs_nzp_resource_t resource               = {};
+  resource.resource_mapping.row                       = srsran_csi_rs_resource_mapping_row_1;
+  resource.resource_mapping.frequency_domain_alloc[0] = true;
+  resource.resource_mapping.nof_ports                 = 1;
+  resource.resource_mapping.first_symbol_idx          = 13;
+  resource.resource_mapping.cdm                       = srsran_csi_rs_cdm_nocdm;
+  resource.resource_mapping.density                   = srsran_csi_rs_resource_mapping_density_three;
+  resource.resource_mapping.freq_band.start_rb        = 40;
+  resource.resource_mapping.freq_band.nof_rb          = 24;
+  srsran_re_pattern_list_t patterns                   = {};
+  TESTASSERT(srsran_csi_rs_append_resource_to_pattern(&active, &resource.resource_mapping, &patterns) ==
+             SRSRAN_SUCCESS);
+  TESTASSERT(patterns.count == 1 && patterns.data[0].rb_begin == 4 && patterns.data[0].rb_end == 24);
+  // Compare the sequence on the last symbol against the corresponding RBs of an unshifted grid.
+  srsran_carrier_nr_t full                            = {};
+  full.nof_prb                                        = 72;
+  cf_t              narrow_grid[24 * SRSRAN_NRE * 14] = {};
+  cf_t              wide_grid[72 * SRSRAN_NRE * 14]   = {};
+  srsran_slot_cfg_t slot                              = {};
+  TESTASSERT(srsran_csi_rs_nzp_put_resource(&active, &slot, &resource, narrow_grid) == SRSRAN_SUCCESS);
+  TESTASSERT(srsran_csi_rs_nzp_put_resource(&full, &slot, &resource, wide_grid) == SRSRAN_SUCCESS);
+  for (uint32_t k = 0; k < active.nof_prb * SRSRAN_NRE; ++k) {
+    TESTASSERT(srsran_re_pattern_to_mask(&patterns, 13, k) == (narrow_grid[13 * active.nof_prb * SRSRAN_NRE + k] != 0));
+    TESTASSERT(narrow_grid[13 * active.nof_prb * SRSRAN_NRE + k] ==
+               wide_grid[(13 * full.nof_prb + active.start) * SRSRAN_NRE + k]);
+  }
+  return SRSRAN_SUCCESS;
+}
+
 int main(int argc, char** argv)
 {
   // Initialise carrier
+  TESTASSERT(test_bwp_offset() == SRSRAN_SUCCESS);
   carrier.start   = 0;
   carrier.nof_prb = 52;
 

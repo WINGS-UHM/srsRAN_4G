@@ -74,7 +74,8 @@ bool worker_pool::init(const phy_args_nr_t& args, srsran::phy_common_interface& 
 
   // Initialise PRACH
   prach_buffer = std::unique_ptr<prach>(new prach(logger));
-  prach_buffer->init(phy_state.args.dl.nof_max_prb);
+  // Only the legacy PRACH implementation needs an LTE FFT size.
+  prach_buffer->init(std::min(phy_state.args.dl.nof_max_prb, 100U));
 
   return true;
 }
@@ -102,19 +103,34 @@ sf_worker* worker_pool::wait_worker(uint32_t tti)
   {
     std::lock_guard<std::mutex> lock(cfg_mutex);
     pci             = cfg.carrier.pci;
-    prach_supported = cfg.carrier.scs == srsran_subcarrier_spacing_15kHz;
+    prach_supported = cfg.active_bwp_id == 0 && !cfg.prach_nr_tdd && cfg.carrier.scs == srsran_subcarrier_spacing_15kHz;
     if (pending_cfgs[worker->get_id()]) {
       pending_cfgs[worker->get_id()] = false;
       worker->set_cfg(cfg);
     }
 
-    if (cfg.prach_nr_b4 && !short_prach.empty()) {
-      uint32_t frame_slots  = SRSRAN_NSLOTS_PER_FRAME_NR(cfg.carrier.scs);
-      uint32_t tx_slot     = slot_add(cfg.carrier.scs, tti, tx_delay_slots(cfg.carrier.scs));
-      if (srsran_prach_nr_b4_is_occasion(&cfg.duplex, cfg.carrier.scs, tx_slot)) {
-        worker->set_short_prach(short_prach.data(), short_prach.size());
-        short_prach.clear();
-        phy_state.stack->prach_sent(tx_slot, 0, tx_slot % frame_slots, 0, 0);
+    uint32_t tx_slot = slot_add(cfg.carrier.scs, tti, tx_delay_slots(cfg.carrier.scs));
+    // A discontinuity in the received clock invalidates a scheduled or partly transmitted preamble.
+    if (!nr_prach.empty() && tx_slot != next_tx_slot) {
+      logger.warning(
+          "Discarding NR PRACH after a timing discontinuity (expected slot %u, got %u)", next_tx_slot, tx_slot);
+      nr_prach.clear();
+    }
+    next_tx_slot = slot_add(cfg.carrier.scs, tx_slot, 1);
+    if (cfg.prach_nr_tdd && !nr_prach.empty() && (nr_prach_offset != 0 || nr_prach_slot == tx_slot)) {
+      uint32_t slot_samples = srsran_slot_len_nr(tx_slot, cfg.carrier.scs, srsran_carrier_nr_fft_size(&cfg.carrier));
+      uint32_t length       = std::min<uint32_t>(slot_samples, nr_prach.size() - nr_prach_offset);
+      worker->set_nr_prach(nr_prach.data() + nr_prach_offset, length);
+      nr_prach_offset += length;
+      if (nr_prach_offset == nr_prach.size()) {
+        // The RAR window follows the final slot. RA-RNTI identifies the first occasion (TS 38.321 section 5.1.3).
+        uint32_t    t_id = SRSRAN_SLOT_NR_MOD(cfg.carrier.scs, nr_prach_slot);
+        const auto* row  = srsran_prach_nr_get_cfg_fr1_unpaired(cfg.prach.config_idx);
+        if (row->preamble_format <= SRSRAN_PRACH_NR_3) {
+          t_id /= SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs);
+        }
+        nr_prach.clear();
+        phy_state.stack->prach_sent(tx_slot, nr_prach_symbol, t_id, 0, 0);
       }
     }
   }
@@ -177,23 +193,47 @@ void worker_pool::send_prach(const uint32_t prach_occasion,
                              const float    ta_base_sec)
 {
   std::lock_guard<std::mutex> lock(cfg_mutex);
-  if (cfg.prach_nr_b4) {
-    uint32_t slots_per_sf = SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs);
-    uint32_t slot_samples = SRSRAN_SF_LEN_PRB_NR(cfg.carrier.nof_prb);
-    short_prach.resize(slot_samples);
-    int length = srsran_prach_nr_b4_gen(
-        &cfg.carrier, &cfg.prach, slots_per_sf - 1, preamble_index, short_prach.data(), short_prach.size());
-    if (length < 0) {
-      logger.error("Could not generate NR short PRACH for preamble %d", preamble_index);
-      short_prach.clear();
+  if (cfg.active_bwp_id != 0) {
+    logger.error("Random access requires the initial bandwidth part");
+    return;
+  }
+  if (cfg.prach_nr_tdd) {
+    // Search one complete 16-frame PRACH cycle, allowing either broadcast TDD pattern.
+    nr_prach.clear();
+    nr_prach_offset = 0;
+    uint32_t period = 16 * SRSRAN_NSLOTS_PER_FRAME_NR(cfg.carrier.scs);
+    for (uint32_t n = 0; n < period; ++n) {
+      nr_prach_slot = slot_add(cfg.carrier.scs, next_tx_slot, n);
+      if (!srsran_prach_nr_tdd_occasion(
+              &cfg.duplex, cfg.carrier.scs, cfg.prach.config_idx, nr_prach_slot, &nr_prach_symbol)) {
+        continue;
+      }
+
+      // Format 2 occupies up to four subframes. Prepare samples on the requesting thread.
+      uint32_t    slot_samples = srsran_slot_len_nr(0, cfg.carrier.scs, srsran_carrier_nr_fft_size(&cfg.carrier));
+      const auto* row          = srsran_prach_nr_get_cfg_fr1_unpaired(cfg.prach.config_idx);
+      uint32_t nof_slots = row->preamble_format <= SRSRAN_PRACH_NR_3 ? 4 * SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs) : 1;
+      nr_prach.resize(nof_slots * slot_samples);
+      int length = srsran_prach_nr_tdd_gen(
+          &cfg.carrier, &cfg.prach, nr_prach_slot, nr_prach_symbol, preamble_index, nr_prach.data(), nr_prach.size());
+      if (length < 0) {
+        logger.error("Could not generate NR PRACH for index %u, preamble %d", cfg.prach.config_idx, preamble_index);
+        nr_prach.clear();
+        return;
+      }
+      nr_prach.resize(length);
+      float cfo_hz = phy_state.get_ul_cfo();
+      if (std::isnormal(cfo_hz)) {
+        srsran_vec_apply_cfo(nr_prach.data(), cfo_hz / phy_state.args.srate_hz, nr_prach.data(), length);
+      }
       return;
     }
-    short_prach.resize(length);
+    logger.error("No uplink occasion for NR PRACH index %u", cfg.prach.config_idx);
     return;
   }
 
   if (cfg.carrier.scs != srsran_subcarrier_spacing_15kHz) {
-    logger.error("NR short PRACH configuration is unavailable");
+    logger.error("NR PRACH configuration is unavailable");
     return;
   }
   prach_buffer->prepare_to_send(preamble_index);
@@ -238,10 +278,34 @@ int worker_pool::set_rar_grant(uint32_t                                       ra
   return SRSRAN_SUCCESS;
 }
 
-bool worker_pool::set_config(const srsran::phy_cfg_nr_t& new_cfg)
+bool worker_pool::set_config(const srsran::phy_cfg_nr_t& new_cfg, bool immediate)
 {
+  // SA dispatch is paused while switching BWPs. Check every worker before publishing the new slot clock.
+  if (immediate) {
+    auto configure_worker = [this](uint32_t id, const srsran::phy_cfg_nr_t& config) {
+      auto* worker = static_cast<sf_worker*>(pool.wait_worker_id(id));
+      if (worker == nullptr) {
+        return false;
+      }
+      bool ok = worker->set_cfg(config);
+      worker->release();
+      return ok;
+    };
+    for (uint32_t i = 0; i < workers.size(); ++i) {
+      if (!configure_worker(i, new_cfg)) {
+        if (cfg.carrier.fft_size != 0) {
+          for (uint32_t j = 0; j <= i; ++j) {
+            configure_worker(j, cfg);
+          }
+        }
+        logger.error("Failed to apply BWP %u to worker %u", new_cfg.active_bwp_id, i);
+        return false;
+      }
+    }
+  }
+
   uint32_t dl_arfcn = srsran::srsran_band_helper().freq_to_nr_arfcn(new_cfg.carrier.dl_center_frequency_hz);
-  sf_sz             = SRSRAN_SF_LEN_PRB_NR(new_cfg.carrier.nof_prb);
+  sf_sz             = srsran_slot_len_nr(0, new_cfg.carrier.scs, srsran_carrier_nr_fft_size(&new_cfg.carrier));
 
   bool carrier_equal;
   {
@@ -253,13 +317,14 @@ bool worker_pool::set_config(const srsran::phy_cfg_nr_t& new_cfg)
     // If the carrier has not changed, reset pending flags. Configuration will be copied when the worker is reserved
     // from the real-time thread
     for (auto&& b : pending_cfgs) {
-      b = carrier_equal;
+      b = !immediate && carrier_equal;
     }
 
     // Drop a queued preamble when its cell or PRACH configuration changes.
-    if (!carrier_equal || !new_cfg.prach_nr_b4 || cfg.prach.root_seq_idx != new_cfg.prach.root_seq_idx ||
-        cfg.prach.freq_offset != new_cfg.prach.freq_offset || cfg.prach.zero_corr_zone != new_cfg.prach.zero_corr_zone) {
-      short_prach.clear();
+    if (!carrier_equal || !new_cfg.prach_nr_tdd || cfg.prach.config_idx != new_cfg.prach.config_idx ||
+        cfg.prach.root_seq_idx != new_cfg.prach.root_seq_idx || cfg.prach.freq_offset != new_cfg.prach.freq_offset ||
+        cfg.prach.zero_corr_zone != new_cfg.prach.zero_corr_zone) {
+      nr_prach.clear();
     }
 
     // Update configuration
@@ -267,7 +332,7 @@ bool worker_pool::set_config(const srsran::phy_cfg_nr_t& new_cfg)
   }
 
   // If the carrier has changed, the configuration cannot be set from the real-time thread
-  if (not carrier_equal) {
+  if (!immediate && !carrier_equal) {
     // Configure each worker with the new configuration
     for (uint32_t i = 0; i < (uint32_t)workers.size(); i++) {
       // Wait for each worker to avoid concurrency issues
@@ -300,7 +365,8 @@ bool worker_pool::set_config(const srsran::phy_cfg_nr_t& new_cfg)
   phy_state.set_info_metrics(info);
 
   // The LTE PRACH generator is only usable with the 15 kHz NR path.
-  if (new_cfg.carrier.scs != srsran_subcarrier_spacing_15kHz) {
+  if (new_cfg.active_bwp_id != 0 || new_cfg.prach_nr_tdd || new_cfg.carrier.scs != srsran_subcarrier_spacing_15kHz ||
+      (new_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD && !new_cfg.prach.is_nr)) {
     return true;
   }
 
@@ -341,7 +407,7 @@ void worker_pool::clear_pending_grants()
 {
   {
     std::lock_guard<std::mutex> lock(cfg_mutex);
-    short_prach.clear();
+    nr_prach.clear();
   }
   phy_state.clear_pending_grants();
 }

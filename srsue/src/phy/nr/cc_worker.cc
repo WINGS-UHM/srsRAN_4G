@@ -34,7 +34,14 @@ cc_worker::cc_worker(uint32_t cc_idx_, srslog::basic_logger& log, state& phy_sta
   cf_t* rx_buffer_c[SRSRAN_MAX_PORTS] = {};
 
   // Allocate buffers
-  buffer_sz = SRSRAN_SF_LEN_PRB(phy.args.dl.nof_max_prb) * 5;
+  // Include the longest normal CP slot and allow a larger-than-minimum FFT at the selected RF rate.
+  buffer_sz = SRSRAN_SF_LEN_PRB_NR(phy.args.dl.nof_max_prb);
+  if (phy.args.rf_channel_offset != 0) {
+    // NSA shares the LTE synchronizer's multi-subframe receive buffer.
+    buffer_sz = std::max(buffer_sz, 5U * SRSRAN_SF_LEN_PRB(std::min(100U, phy.args.dl.nof_max_prb)));
+  } else if (phy.args.srate_hz > 0.0) {
+    buffer_sz = std::max(buffer_sz, static_cast<uint32_t>(std::round(phy.args.srate_hz / 1000.0)));
+  }
   for (uint32_t i = 0; i < phy.args.dl.nof_rx_antennas; i++) {
     rx_buffer[i]   = srsran_vec_cf_malloc(buffer_sz);
     rx_buffer_c[i] = rx_buffer[i];
@@ -52,6 +59,7 @@ cc_worker::cc_worker(uint32_t cc_idx_, srslog::basic_logger& log, state& phy_sta
   }
 
   srsran_ssb_args_t ssb_args = {};
+  ssb_args.max_srate_hz      = std::max(SRSRAN_SSB_DEFAULT_MAX_SRATE_HZ, phy.args.srate_hz);
   ssb_args.enable_measure    = true;
   ssb_args.enable_decode     = true;
   ssb_args.enable_search     = true;
@@ -78,35 +86,36 @@ cc_worker::~cc_worker()
   }
 }
 
-void cc_worker::update_cfg(const srsran::phy_cfg_nr_t& new_config)
+bool cc_worker::update_cfg(const srsran::phy_cfg_nr_t& new_config)
 {
   cfg        = new_config;
   configured = false;
 
   if (srsran_ue_dl_nr_set_carrier(&ue_dl, &cfg.carrier) < SRSRAN_SUCCESS) {
     ERROR("Error setting carrier");
-    return;
+    return false;
   }
 
   if (srsran_ue_ul_nr_set_carrier(&ue_ul, &cfg.carrier) < SRSRAN_SUCCESS) {
     ERROR("Error setting carrier");
-    return;
+    return false;
   }
 
   srsran_dci_cfg_nr_t dci_cfg = cfg.get_dci_cfg();
   if (srsran_ue_dl_nr_set_pdcch_config(&ue_dl, &cfg.pdcch, &dci_cfg) < SRSRAN_SUCCESS) {
     logger.error("Error setting NR PDCCH configuration");
-    return;
+    return false;
   }
 
   srsran_ssb_cfg_t ssb_cfg = cfg.get_ssb_cfg();
-  ssb_cfg.srate_hz         = srsran_min_symbol_sz_rb(cfg.carrier.nof_prb) * SRSRAN_SUBC_SPACING_NR(cfg.carrier.scs);
+  ssb_cfg.srate_hz         = srsran_carrier_nr_fft_size(&cfg.carrier) * SRSRAN_SUBC_SPACING_NR(cfg.carrier.scs);
   if (srsran_ssb_set_cfg(&ssb, &ssb_cfg) < SRSRAN_SUCCESS) {
     logger.error("Error setting SSB configuration");
-    return;
+    return false;
   }
 
   configured = true;
+  return true;
 }
 
 void cc_worker::set_tti(uint32_t tti)
@@ -362,6 +371,16 @@ bool cc_worker::decode_pdsch_dl()
   return true;
 }
 
+static bool has_csi_rs(const srsran_csi_rs_nzp_set_t& set, const srsran_slot_cfg_t& slot)
+{
+  for (uint32_t i = 0; i < set.count; ++i) {
+    if (srsran_csi_rs_send(&set.data[i].periodicity, &slot)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool cc_worker::measure_csi()
 {
   // Measure SSB CSI
@@ -436,7 +455,7 @@ bool cc_worker::measure_csi()
     const srsran_csi_rs_nzp_set_t& nzp_set = cfg.pdsch.nzp_csi_rs_sets[resource_set_id];
 
     // Skip set if not set as TRS (it will be processed later)
-    if (not nzp_set.trs_info) {
+    if (!nzp_set.trs_info || !has_csi_rs(nzp_set, dl_slot_cfg)) {
       continue;
     }
 
@@ -474,7 +493,7 @@ bool cc_worker::measure_csi()
     const srsran_csi_rs_nzp_set_t& nzp_set = cfg.pdsch.nzp_csi_rs_sets[resource_set_id];
 
     // Skip set if set as TRS (it was processed previously)
-    if (nzp_set.trs_info) {
+    if (nzp_set.trs_info || !has_csi_rs(nzp_set, dl_slot_cfg)) {
       continue;
     }
 
@@ -518,7 +537,8 @@ bool cc_worker::work_dl()
   }
 
   // The DL/UL pattern becomes available after decoding SIB1.
-  if (cfg.duplex.tdd.pattern1.period_ms != 0 &&
+  if (cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD &&
+      (cfg.duplex.tdd.pattern1.period_ms != 0 || cfg.duplex.tdd.pattern1.period_us != 0) &&
       !srsran_duplex_nr_is_dl(&cfg.duplex, cfg.carrier.scs, dl_slot_cfg.idx)) {
     return true;
   }
@@ -529,13 +549,16 @@ bool cc_worker::work_dl()
     return false;
   }
 
+  // DL and UL may be on different sides of a half-subframe boundary.
+  srsran_ofdm_set_nr_slot(&ue_dl.fft[0], dl_slot_cfg.idx);
+
   // Compensate CFO from TRS measurements
   if (std::isnormal(phy.args.enable_worker_cfo)) {
     float dl_cfo_hz   = phy.get_dl_cfo();
     float dl_cfo_norm = -dl_cfo_hz / (SRSRAN_SUBC_SPACING_NR(cfg.carrier.scs) * ue_dl.fft[0].cfg.symbol_sz);
     for (cf_t* b : rx_buffer) {
-      if (b != nullptr and ue_ul.ifft.sf_sz != 0) {
-        srsran_vec_apply_cfo(b, dl_cfo_norm, b, ue_ul.ifft.sf_sz);
+      if (b != nullptr and ue_dl.fft[0].sf_sz != 0) {
+        srsran_vec_apply_cfo(b, dl_cfo_norm, b, ue_dl.fft[0].sf_sz);
       }
     }
   }
@@ -563,6 +586,8 @@ bool cc_worker::work_ul(bool& tx_enable)
   if (!configured) {
     return false;
   }
+
+  srsran_ofdm_set_nr_slot(&ue_ul.ifft, ul_slot_cfg.idx);
 
   // Gather PDSCH ACK information independently if UL/DL
   // If a HARQ ACK Feedback needs to be transmitted in this slot and it is NOT an UL slot, the accumulated HARQ feedback

@@ -91,8 +91,8 @@ bool sync_sa::reset()
 
 void sync_sa::add_ta_cmd_rar(uint32_t tti_, uint32_t ta_cmd)
 {
-  if (scs == srsran_subcarrier_spacing_30kHz) {
-    ta.set_base_sec((n_ta_offset.load() / 64.0f + ta_cmd * 8.0f) * SRSRAN_LTE_TS);
+  if (scs != srsran_subcarrier_spacing_15kHz) {
+    ta.set_base_sec(n_ta_offset.load() * (SRSRAN_LTE_TS / 64.0f) + ta_cmd * ta_step_sec(scs));
   } else {
     ta.add_ta_cmd_rar(tti_, ta_cmd);
   }
@@ -100,17 +100,40 @@ void sync_sa::add_ta_cmd_rar(uint32_t tti_, uint32_t ta_cmd)
 
 void sync_sa::add_ta_cmd_new(uint32_t tti_, uint32_t ta_cmd)
 {
-  if (scs == srsran_subcarrier_spacing_30kHz) {
-    ta.add_delta_sec((static_cast<int32_t>(ta_cmd) - 31) * 8.0f * SRSRAN_LTE_TS);
+  if (scs != srsran_subcarrier_spacing_15kHz) {
+    ta.add_delta_sec((static_cast<int32_t>(ta_cmd) - 31) * ta_step_sec(scs));
   } else {
     ta.add_ta_cmd_new(tti_, ta_cmd);
   }
 }
 
-void sync_sa::add_ta_offset(uint32_t ta_offset)
+bool sync_sa::set_config(const srsran::phy_cfg_nr_t& cfg)
 {
-  n_ta_offset.store(ta_offset);
-  ta.add_ta_offset(ta_offset);
+  std::lock_guard<std::mutex> lock(dispatch_mutex);
+  // Grants and HARQ feedback are relative to the active slot clock and BWP, even for two BWPs with the same SCS.
+  const bool change_grid =
+      cfg.carrier.scs != scs || cfg.active_bwp_id != active_bwp_id ||
+      (cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD && !srsran_carrier_nr_equal(&cfg.carrier, &active_carrier));
+  if (change_grid) {
+    tti_semaphore.wait_all();
+  }
+  if (!workers.set_config(cfg, cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD)) {
+    return false;
+  }
+  if (change_grid) {
+    workers.clear_pending_grants();
+  }
+  active_carrier = cfg.carrier;
+  active_bwp_id  = cfg.active_bwp_id;
+  slot_synchronizer.set_ssb_periodicity(cfg.ssb.periodicity_ms);
+  scs          = cfg.carrier.scs;
+  slots_per_sf = SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs);
+
+  // A dedicated reconfiguration must not discard timing advance acquired in the RAR.
+  if (n_ta_offset.exchange(cfg.t_offset) != cfg.t_offset || !phy_state.is_camping()) {
+    ta.add_ta_offset(cfg.t_offset);
+  }
+  return true;
 }
 
 void sync_sa::cell_go_idle()
@@ -164,6 +187,7 @@ cell_search::ret_t sync_sa::cell_search_run(const cell_search::cfg_t& cfg)
 
   logger.info("Cell Search: Running Cell search state");
   cell_search_nof_trials = 0;
+  cell_search_max_trials = cfg.duration_ms;
   phy_state.run_cell_search();
 
   rrc_proc_state = PROC_IDLE;
@@ -305,7 +329,7 @@ void sync_sa::run_state_sfn_sync()
 
 void sync_sa::run_state_cell_camping()
 {
-  // Both workers from the previous subframe must submit their timed UL before the next RF read.
+  // Workers from the previous subframe must submit their timed UL before the next RF read.
   // In ZeroMQ the read can advance TX with zeros, including samples needed for timing advance.
   if (slots_per_sf > 1) {
     tti_semaphore.wait_all();
@@ -321,7 +345,8 @@ void sync_sa::run_state_cell_camping()
     return;
   }
 
-  const uint32_t slot_sz    = sf_sz / slots_per_sf;
+  std::lock_guard<std::mutex> lock(dispatch_mutex);
+  const uint32_t              fft_size   = sf_sz / (15U * slots_per_sf);
   const uint32_t first_slot = TTI_SUB(slot_synchronizer.get_subframe_idx(), 1) * slots_per_sf;
   for (uint32_t slot = 0; slot < slots_per_sf; ++slot) {
     tti = first_slot + slot;
@@ -331,14 +356,18 @@ void sync_sa::run_state_cell_camping()
       return;
     }
 
-    srsran_vec_cf_copy(nr_worker->get_buffer(0, 0), rx_buffer + slot * slot_sz, slot_sz);
+    uint32_t rx_offset = srsran_symbol_offset_nr(slot * SRSRAN_NSYMB_PER_SLOT_NR, scs, fft_size);
+    uint32_t slot_sz   = srsran_slot_len_nr(slot, scs, fft_size);
+    srsran_vec_cf_copy(nr_worker->get_buffer(0, 0), rx_buffer + rx_offset, slot_sz);
 
     srsran::phy_common_interface::worker_context_t context;
     context.sf_idx     = tti;
     context.worker_ptr = nr_worker;
     context.last       = true;
     context.tx_time.copy(last_rx_time);
-    context.tx_time.add(static_cast<double>(tx_delay_slots(scs) + slot) * 1e-3 / slots_per_sf);
+    uint32_t tx_slot   = slot + tx_delay_slots(scs);
+    uint32_t tx_offset = srsran_symbol_offset_nr(tx_slot * SRSRAN_NSYMB_PER_SLOT_NR, scs, fft_size);
+    context.tx_time.add(static_cast<double>(tx_offset) / srate_hz);
     if (scs == srsran_subcarrier_spacing_15kHz) {
       context.tx_time.sub(ta.get_sec());
     }
@@ -381,7 +410,7 @@ void sync_sa::worker_end(const srsran::phy_common_interface::worker_context_t& w
 
   // Add current time alignment
   srsran::rf_timestamp_t tx_time = w_ctx.tx_time; // get transmit time from the last worker
-  if (scs == srsran_subcarrier_spacing_30kHz) {
+  if (scs != srsran_subcarrier_spacing_15kHz) {
     tx_time.sub(ta.get_sec());
   }
 

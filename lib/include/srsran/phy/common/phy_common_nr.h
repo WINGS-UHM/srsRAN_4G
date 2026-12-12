@@ -392,13 +392,15 @@ typedef struct SRSRAN_API {
                             ///< of this serving cell. (see TS 38.212 [17], clause 5.4.2.1). UL: Indicates the maximum
                             ///< MIMO layer to be used for PUSCH in all BWPs of the normal UL of this serving cell (see
                             ///< TS 38.212 [17], clause 5.4.2.1)
+  uint32_t fft_size;        ///< FFT size at the configured sampling rate, or zero to select the minimum for nof_prb.
+  float    grid_offset;     ///< BWP centre relative to the RF centre in subcarriers, including half-bin offsets.
 } srsran_carrier_nr_t;
 
 #define SRSRAN_DEFAULT_CARRIER_NR                                                                                      \
   {                                                                                                                    \
     .pci = 500, .dl_center_frequency_hz = 117000 * 30e3, .ul_center_frequency_hz = 117000 * 30e3,                      \
     .ssb_center_freq_hz = 3.5e9, .offset_to_carrier = 0, .scs = srsran_subcarrier_spacing_15kHz, .nof_prb = 52,        \
-    .start = 0, .max_mimo_layers = 1                                                                                   \
+    .start = 0, .max_mimo_layers = 1, .fft_size = 0, .grid_offset = 0                                                  \
   }
 
 /**
@@ -474,6 +476,7 @@ typedef struct SRSRAN_API {
   uint32_t nof_dl_symbols; ///< Number of consecutive DL symbols in the beginning of the slot following the last DL slot
   uint32_t nof_ul_slots;   ///< Number of consecutive full UL slots at the end of each DL-UL pattern
   uint32_t nof_ul_symbols; ///< Number of consecutive UL symbols in the end of the slot preceding the first full UL slot
+  uint32_t period_us;      ///< Fractional millisecond period in microseconds, zero when period_ms is used.
 } srsran_tdd_pattern_t;
 
 /**
@@ -482,6 +485,7 @@ typedef struct SRSRAN_API {
 typedef struct SRSRAN_API {
   srsran_tdd_pattern_t pattern1;
   srsran_tdd_pattern_t pattern2;
+  uint32_t             reference_scs_hz; ///< Reference SCS for the pattern. Zero uses the active BWP SCS.
 } srsran_tdd_config_nr_t;
 
 /**
@@ -607,6 +611,27 @@ SRSRAN_API srsran_mcs_table_t srsran_mcs_table_from_str(const char* str);
  * @return The minimum valid FFT size if the number of PRB is in range, 0 otherwise
  */
 SRSRAN_API uint32_t srsran_min_symbol_sz_rb(uint32_t nof_prb);
+
+/// FR1 transmission bandwidth configuration (TS 38.104 Table 5.3.2-1). Zero indicates an unknown combination.
+SRSRAN_API uint32_t srsran_fr1_nof_prb(uint32_t bandwidth_mhz, srsran_subcarrier_spacing_t scs);
+SRSRAN_API uint32_t srsran_fr1_bandwidth_mhz(uint32_t nof_prb, srsran_subcarrier_spacing_t scs);
+
+/// Return the FFT size used by the active NR grid, or zero if the grid does not fit.
+SRSRAN_API uint32_t srsran_carrier_nr_fft_size(const srsran_carrier_nr_t* carrier);
+
+/// Select the FFT for a normal CP carrier at a fixed RF sampling rate. On failure, leave the carrier unchanged.
+SRSRAN_API bool srsran_carrier_nr_set_srate(srsran_carrier_nr_t* carrier, double srate_hz);
+
+/// Normal CP symbol start relative to the subframe, in samples. Symbol zero starts at the first CP.
+SRSRAN_API uint32_t srsran_symbol_offset_nr(uint32_t symbol, srsran_subcarrier_spacing_t scs, uint32_t fft_size);
+
+/// Length of a normal CP slot in samples. At 60 kHz consecutive slots have different lengths.
+SRSRAN_API uint32_t srsran_slot_len_nr(uint32_t slot, srsran_subcarrier_spacing_t scs, uint32_t fft_size);
+
+/// Number of consecutive uplink symbols at the end of the given slot.
+SRSRAN_API uint32_t srsran_duplex_nr_ul_symbols(const srsran_duplex_config_nr_t* cfg,
+                                                uint32_t                         numerology,
+                                                uint32_t                         slot_idx);
 
 /**
  * @brief Computes the minimum valid symbol size for a given amount of PRB

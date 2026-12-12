@@ -29,11 +29,13 @@ class dummy_phy : public phy_interface_mac_nr
 {
 public:
   dummy_phy() {}
+  uint32_t transmissions = 0;
   void send_prach(const uint32_t prach_occasion_,
                   const int      preamble_index_,
                   const float    preamble_received_target_power_,
                   const float    ta_base_sec_ = 0.0f) override
   {
+    ++transmissions;
     prach_occasion                 = prach_occasion_;
     preamble_index                 = preamble_index_;
     preamble_received_target_power = preamble_received_target_power_;
@@ -156,6 +158,43 @@ int proc_ra_normal_test()
   return SRSRAN_SUCCESS;
 }
 
+static int proc_ra_tdd_window_test(uint32_t slots_per_sf)
+{
+  dummy_phy                     phy;
+  dummy_mac                     mac;
+  srsran::task_scheduler        sched{5, 2};
+  srsran::ext_task_sched_handle handle(&sched);
+  proc_ra_nr                    proc(mac, srslog::fetch_basic_logger("MAC"));
+  proc.init(&phy, &handle);
+
+  srsran::rach_cfg_nr_t config;
+  config.slots_per_subframe               = slots_per_sf;
+  config.duplex.mode                      = SRSRAN_DUPLEX_MODE_TDD;
+  config.duplex.tdd.pattern1.period_ms    = 5;
+  config.duplex.tdd.pattern1.nof_dl_slots = 3 * slots_per_sf;
+  config.duplex.tdd.pattern1.nof_ul_slots = 2 * slots_per_sf;
+  config.preambleTransMax                 = 7;
+  config.ra_responseWindow                = 2;
+  proc.set_config(config);
+  proc.start_by_rrc();
+  // A long preamble at the last opportunity of a 16-frame period must not trigger a second transmission.
+  for (uint32_t ms = 0; ms < 163; ++ms) {
+    sched.tic();
+    sched.run_pending_tasks();
+  }
+  TESTASSERT(phy.transmissions == 1);
+  // Start in the first UL slot just before SFN wrap. The response window must still contain both DL slots.
+  uint32_t end = 10240 * slots_per_sf;
+  proc.prach_sent(end - 2 * slots_per_sf, 0, 8, 0, 0);
+  sched.run_pending_tasks();
+  TESTASSERT(proc.get_rar_rnti() == 1 + 14 * 8);
+  TESTASSERT(!proc.is_rar_opportunity(end - 1));
+  TESTASSERT(proc.is_rar_opportunity(0));
+  TESTASSERT(proc.is_rar_opportunity(1));
+  TESTASSERT(!proc.is_rar_opportunity(2));
+  return SRSRAN_SUCCESS;
+}
+
 int proc_ra_timeout_test()
 {
   dummy_phy                     dummy_phy;
@@ -211,6 +250,8 @@ int main()
   mac_logger.set_level(srslog::basic_levels::debug);
   mac_logger.set_hex_dump_max_size(-1);
   // TESTASSERT(proc_ra_normal_test() == SRSRAN_SUCCESS);
+  TESTASSERT(proc_ra_tdd_window_test(1) == SRSRAN_SUCCESS);
+  TESTASSERT(proc_ra_tdd_window_test(2) == SRSRAN_SUCCESS);
   TESTASSERT(proc_ra_timeout_test() == SRSRAN_SUCCESS);
   return SRSRAN_SUCCESS;
 }

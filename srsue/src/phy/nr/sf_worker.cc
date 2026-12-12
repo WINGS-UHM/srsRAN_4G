@@ -49,15 +49,6 @@ sf_worker::sf_worker(srsran::phy_common_interface& common_,
   }
 }
 
-void sf_worker::update_cfg(uint32_t cc_idx, const srsran::phy_cfg_nr_t& new_cfg)
-{
-  if (cc_idx >= cc_workers.size()) {
-    return;
-  }
-
-  cc_workers[cc_idx]->update_cfg(new_cfg);
-}
-
 cf_t* sf_worker::get_buffer(uint32_t cc_idx, uint32_t antenna_idx)
 {
   if (cc_idx >= cc_workers.size()) {
@@ -77,6 +68,9 @@ void sf_worker::set_context(const srsran::phy_common_interface::worker_context_t
   logger.set_context(w_ctx.sf_idx);
   for (auto& w : cc_workers) {
     w->set_tti(w_ctx.sf_idx);
+  }
+  if (fft_size != 0) {
+    sf_len = srsran_slot_len_nr(w_ctx.sf_idx + tx_delay_slots(scs), scs, fft_size);
   }
   context.copy(w_ctx);
 }
@@ -110,7 +104,7 @@ void sf_worker::work_imp()
     return;
   }
 
-  // Preserve the legacy 15 kHz continuous sample stream. For 30 kHz TDD, transmit only generated waveforms.
+  // Preserve the legacy 15 kHz continuous sample stream.
   bool tx_enable = scs == srsran_subcarrier_spacing_15kHz;
   for (auto& w : cc_workers) {
     w->work_ul(tx_enable);
@@ -160,7 +154,7 @@ void sf_worker::set_prach(cf_t* prach_ptr_, float prach_power_)
   prach_len   = sf_len;
 }
 
-void sf_worker::set_short_prach(const cf_t* samples, uint32_t nof_samples)
+void sf_worker::set_nr_prach(const cf_t* samples, uint32_t nof_samples)
 {
   prach_ptr = cc_workers[0]->get_tx_buffer(0);
   prach_len = nof_samples;

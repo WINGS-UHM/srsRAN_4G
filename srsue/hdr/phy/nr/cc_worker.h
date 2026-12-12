@@ -34,7 +34,7 @@ public:
   cc_worker(uint32_t cc_idx, srslog::basic_logger& log, state& phy_state_, const srsran::phy_cfg_nr_t& cfg);
   ~cc_worker();
 
-  void update_cfg(const srsran::phy_cfg_nr_t& new_config);
+  bool update_cfg(const srsran::phy_cfg_nr_t& new_config);
   void set_tti(uint32_t tti);
 
   cf_t*    get_rx_buffer(uint32_t antenna_idx);

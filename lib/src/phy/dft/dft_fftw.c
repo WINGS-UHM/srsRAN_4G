@@ -237,14 +237,14 @@ int srsran_dft_plan_guru_c(srsran_dft_plan_t* plan,
   return 0;
 }
 
-int srsran_dft_plan_c(srsran_dft_plan_t* plan, const int dft_points, srsran_dft_dir_t dir)
+static int dft_plan_c(srsran_dft_plan_t* plan, int dft_points, srsran_dft_dir_t dir, unsigned flags)
 {
   allocate(plan, sizeof(fftwf_complex), sizeof(fftwf_complex), dft_points);
 
   pthread_mutex_lock(&fft_mutex);
 
   int sign = (dir == SRSRAN_DFT_FORWARD) ? FFTW_FORWARD : FFTW_BACKWARD;
-  plan->p  = fftwf_plan_dft_1d(dft_points, plan->in, plan->out, sign, FFTW_TYPE);
+  plan->p  = fftwf_plan_dft_1d(dft_points, plan->in, plan->out, sign, flags);
 
   pthread_mutex_unlock(&fft_mutex);
 
@@ -263,6 +263,16 @@ int srsran_dft_plan_c(srsran_dft_plan_t* plan, const int dft_points, srsran_dft_
   plan->is_guru   = false;
 
   return 0;
+}
+
+int srsran_dft_plan_c(srsran_dft_plan_t* plan, const int dft_points, srsran_dft_dir_t dir)
+{
+  return dft_plan_c(plan, dft_points, dir, FFTW_TYPE);
+}
+
+int srsran_dft_plan_c_estimate(srsran_dft_plan_t* plan, int dft_points, srsran_dft_dir_t dir)
+{
+  return dft_plan_c(plan, dft_points, dir, FFTW_ESTIMATE);
 }
 
 int srsran_dft_replan_r(srsran_dft_plan_t* plan, const int new_dft_points)

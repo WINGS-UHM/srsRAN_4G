@@ -600,6 +600,10 @@ add_executable(prach_nr_b4_test prach_nr_b4_test.c)
 target_link_libraries(prach_nr_b4_test srsran_phy)
 add_nr_test(prach_nr_b4 prach_nr_b4_test)
 
+add_executable(prach_nr_tdd_test prach_nr_tdd_test.c)
+target_link_libraries(prach_nr_tdd_test srsran_phy)
+add_nr_test(prach_nr_tdd prach_nr_tdd_test)
+
 add_executable(prach_test_multi prach_test_multi.c)
 target_link_libraries(prach_test_multi srsran_phy)
 
