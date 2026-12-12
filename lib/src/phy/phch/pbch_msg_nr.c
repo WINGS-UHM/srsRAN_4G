@@ -72,6 +72,11 @@ int srsran_pbch_msg_nr_mib_pack(const srsran_mib_nr_t* mib, srsran_pbch_msg_nr_t
 
 int srsran_pbch_msg_nr_mib_unpack(const srsran_pbch_msg_nr_t* pbch_msg, srsran_mib_nr_t* mib)
 {
+  return srsran_pbch_msg_nr_mib_unpack_fr(pbch_msg, mib, false);
+}
+
+int srsran_pbch_msg_nr_mib_unpack_fr(const srsran_pbch_msg_nr_t* pbch_msg, srsran_mib_nr_t* mib, bool fr2)
+{
   if (mib == NULL || pbch_msg == NULL) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
@@ -80,7 +85,7 @@ int srsran_pbch_msg_nr_mib_unpack(const srsran_pbch_msg_nr_t* pbch_msg, srsran_m
   mib->sfn        = pbch_msg->sfn_4lsb;
   mib->ssb_idx    = pbch_msg->ssb_idx;
   mib->hrf        = pbch_msg->hrf;
-  mib->ssb_offset = pbch_msg->k_ssb_msb << 4U;
+  mib->ssb_offset = fr2 ? 0 : pbch_msg->k_ssb_msb << 4U;
 
   // Pack MIB payload
   uint8_t* y = (uint8_t*)pbch_msg->payload;
@@ -95,7 +100,11 @@ int srsran_pbch_msg_nr_mib_unpack(const srsran_pbch_msg_nr_t* pbch_msg, srsran_m
   mib->sfn |= srsran_bit_pack(&y, 6) << 4U;
 
   // subCarrierSpacingCommon - 1 bit
-  mib->scs_common = *(y++) == 0 ? srsran_subcarrier_spacing_15kHz : srsran_subcarrier_spacing_30kHz;
+  if (fr2) {
+    mib->scs_common = *(y++) == 0 ? srsran_subcarrier_spacing_60kHz : srsran_subcarrier_spacing_120kHz;
+  } else {
+    mib->scs_common = *(y++) == 0 ? srsran_subcarrier_spacing_15kHz : srsran_subcarrier_spacing_30kHz;
+  }
 
   // ssb-SubcarrierOffset - 4 bits
   mib->ssb_offset |= srsran_bit_pack(&y, 4);

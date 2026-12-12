@@ -275,6 +275,35 @@ uint32_t srsran_fr1_bandwidth_mhz(uint32_t nof_prb, srsran_subcarrier_spacing_t 
   return 0;
 }
 
+// TS 38.104 Table 5.3.2-2. Columns are the channel bandwidth and PRBs at 60 and 120 kHz.
+static const uint16_t fr2_bandwidths[][3] = {{50, 66, 32}, {100, 132, 66}, {200, 264, 132}, {400, 0, 264}};
+
+uint32_t srsran_fr2_nof_prb(uint32_t bandwidth_mhz, srsran_subcarrier_spacing_t scs)
+{
+  if (scs != srsran_subcarrier_spacing_60kHz && scs != srsran_subcarrier_spacing_120kHz) {
+    return 0;
+  }
+  for (uint32_t i = 0; i < sizeof(fr2_bandwidths) / sizeof(fr2_bandwidths[0]); ++i) {
+    if (fr2_bandwidths[i][0] == bandwidth_mhz) {
+      return fr2_bandwidths[i][1 + scs - srsran_subcarrier_spacing_60kHz];
+    }
+  }
+  return 0;
+}
+
+uint32_t srsran_fr2_bandwidth_mhz(uint32_t nof_prb, srsran_subcarrier_spacing_t scs)
+{
+  if (nof_prb == 0 || (scs != srsran_subcarrier_spacing_60kHz && scs != srsran_subcarrier_spacing_120kHz)) {
+    return 0;
+  }
+  for (uint32_t i = 0; i < sizeof(fr2_bandwidths) / sizeof(fr2_bandwidths[0]); ++i) {
+    if (fr2_bandwidths[i][1 + scs - srsran_subcarrier_spacing_60kHz] == nof_prb) {
+      return fr2_bandwidths[i][0];
+    }
+  }
+  return 0;
+}
+
 uint32_t srsran_carrier_nr_fft_size(const srsran_carrier_nr_t* carrier)
 {
   if (carrier == NULL || carrier->nof_prb == 0 || carrier->nof_prb > SRSRAN_MAX_PRB_NR) {
@@ -692,6 +721,12 @@ static const coreset_zero_entry_t coreset_zero_30_30[16] = {
     {1, 48, 2, 16},
 };
 
+// TS 38.213 Table 13-8. Only multiplexing pattern 1 is supported for Type0-PDCCH.
+static const coreset_zero_entry_t coreset_zero_120_120[16] = {{1, 24, 2, 0},
+                                                              {1, 24, 2, 4},
+                                                              {1, 48, 1, 14},
+                                                              {1, 48, 2, 14}};
+
 static const coreset_zero_entry_t*
 coreset_zero_get_entry(uint32_t idx, srsran_subcarrier_spacing_t ssb_scs, srsran_subcarrier_spacing_t pdcch_scs)
 {
@@ -706,6 +741,9 @@ coreset_zero_get_entry(uint32_t idx, srsran_subcarrier_spacing_t ssb_scs, srsran
   }
   if (ssb_scs == srsran_subcarrier_spacing_30kHz && pdcch_scs == srsran_subcarrier_spacing_30kHz) {
     return &coreset_zero_30_30[idx];
+  }
+  if (ssb_scs == srsran_subcarrier_spacing_120kHz && pdcch_scs == srsran_subcarrier_spacing_120kHz) {
+    return &coreset_zero_120_120[idx];
   }
   return NULL;
 }
@@ -779,6 +817,9 @@ int srsran_coreset_zero(uint32_t                    n_cell_id,
 
   // Calculate CORESET offset in RB
   uint32_t ssb_half_bw_Hz = SRSRAN_SUBC_SPACING_NR(ssb_scs) * (SRSRAN_SSB_BW_SUBC / 2U);
+  if (ssb_scs == srsran_subcarrier_spacing_120kHz && ssb_pointA_freq_offset_Hz < ssb_half_bw_Hz) {
+    return SRSRAN_ERROR;
+  }
   if (ssb_pointA_freq_offset_Hz > ssb_half_bw_Hz) {
     // Move SSB center to lowest SSB subcarrier
     ssb_pointA_freq_offset_Hz -= ssb_half_bw_Hz;
@@ -787,6 +828,9 @@ int srsran_coreset_zero(uint32_t                    n_cell_id,
   }
   uint32_t ssb_pointA_freq_offset_rb =
       SRSRAN_FLOOR(ssb_pointA_freq_offset_Hz, SRSRAN_NRE * SRSRAN_SUBC_SPACING_NR(pdcch_scs));
+  if (ssb_scs == srsran_subcarrier_spacing_120kHz && ssb_pointA_freq_offset_rb < entry->offset_rb) {
+    return SRSRAN_ERROR;
+  }
   uint32_t offset_rb =
       (ssb_pointA_freq_offset_rb > entry->offset_rb) ? (ssb_pointA_freq_offset_rb - entry->offset_rb) : 0;
 
@@ -827,7 +871,7 @@ int srsran_coreset0_ssb_offset(uint32_t idx, srsran_subcarrier_spacing_t ssb_scs
     return SRSRAN_ERROR;
   }
 
-  return entry->offset_rb;
+  return entry->nof_prb == 0 ? SRSRAN_ERROR : (int)entry->offset_rb;
 }
 
 const char* srsran_ssb_pattern_to_str(srsran_ssb_pattern_t pattern)

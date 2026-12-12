@@ -165,4 +165,7 @@ typedef struct SRSRAN_API {
  */
 SRSRAN_API int srsran_pucch_nr_cfg_resource_valid(const srsran_pucch_nr_resource_t* resource);
 
+/// Validate the resource and both frequency hops against the active BWP before accessing the slot grid.
+SRSRAN_API int srsran_pucch_nr_cfg_resource_valid_bwp(const srsran_pucch_nr_resource_t* resource, uint32_t nof_prb);
+
 #endif // SRSRAN_PUCCH_CFG_NR_H

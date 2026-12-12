@@ -23,6 +23,7 @@ public:
   srsran::phy_cfg_nr_t current            = {};
   unsigned             changes            = 0;
   double               srate_hz           = 0;
+  double               search_ssb_hz      = 0;
   bool                 simulate_cell      = false;
   bool                 fail_on_completion = false;
 
@@ -43,7 +44,11 @@ public:
 private:
   phy_nr_state_t get_state() override { return PHY_NR_STATE_IDLE; };
   void           reset_nr() override{};
-  bool           start_cell_search(const cell_search_args_t& req) override { return simulate_cell; };
+  bool           start_cell_search(const cell_search_args_t& req) override
+  {
+    search_ssb_hz = req.ssb_freq_hz;
+    return simulate_cell;
+  }
   bool           start_cell_select(const cell_select_args_t& req) override { return simulate_cell; };
 };
 
@@ -416,7 +421,11 @@ static asn1::dyn_octstring n78_sib1()
   return sib;
 }
 
-static int select_n78_cell(srsue::rrc_nr& ue, dummy_phy& phy, const rrc_nr_args_t& args)
+static int select_tdd_cell(srsue::rrc_nr&       ue,
+                           dummy_phy&           phy,
+                           const rrc_nr_args_t& args,
+                           uint32_t             coreset0_idx,
+                           bool                 mapped_ssb = false)
 {
   phy.simulate_cell = true;
   phy.srate_hz      = args.srate_hz;
@@ -428,8 +437,16 @@ static int select_n78_cell(srsue::rrc_nr& ue, dummy_phy& phy, const rrc_nr_args_
   srsran_mib_nr_t mib                              = {};
   mib.scs_common                                   = args.scs;
   mib.dmrs_typeA_pos                               = srsran_dmrs_sch_typeA_pos_2;
-  mib.coreset0_idx = (args.nof_prb == 24 || args.scs == srsran_subcarrier_spacing_15kHz) ? 2 : 0;
+  mib.coreset0_idx                                 = coreset0_idx;
+  mib.ssb_offset                                   = mapped_ssb ? 2 : 0;
   TESTASSERT(srsran_pbch_msg_nr_mib_pack(&mib, &found.pbch_msg) == SRSRAN_SUCCESS);
+  if (mapped_ssb) {
+    // The MIB signals k_SSB=2 for a carrier one 120 kHz subcarrier below the advertised GSCN.
+    TESTASSERT(phy.search_ssb_hz == 27999.84e6);
+    ue.cell_search_found_cell(found);
+    TESTASSERT(phy.changes == 0 && phy.search_ssb_hz == 27999.96e6);
+    found.ssb_arfcn = 2079165;
+  }
   ue.cell_search_found_cell(found);
   TESTASSERT(phy.changes == 1 && phy.current.pdcch.coreset_present[0] && phy.current.carrier.pci == found.pci);
   TESTASSERT(!phy.current.apply_t_offset);
@@ -483,7 +500,7 @@ int rrc_nr_setup_request_test()
                          task_sched.get_timer_handler(),
                          &dummy_stack,
                          rrc_nr_args) == SRSRAN_SUCCESS);
-  TESTASSERT(select_n78_cell(rrc_nr, dummy_phy, rrc_nr_args) == SRSRAN_SUCCESS);
+  TESTASSERT(select_tdd_cell(rrc_nr, dummy_phy, rrc_nr_args, 0) == SRSRAN_SUCCESS);
   auto sib = n78_sib1();
   auto pdu = srsran::make_byte_buffer();
   pdu->append_bytes(sib.data(), sib.size());
@@ -687,14 +704,9 @@ static int configure_bwps(srsue::rrc_nr& ue, const asn1::rrc_nr::serving_cell_cf
   return SRSRAN_SUCCESS;
 }
 
-static int test_n78_capabilities(srsue::rrc_nr&          ue,
-                                 dummy_pdcp&             pdcp,
-                                 srsran::task_scheduler& sched,
-                                 uint32_t                width,
-                                 bool                    initial_15khz,
-                                 bool                    dedicated)
+static int
+read_nr_capabilities(srsue::rrc_nr& ue, dummy_pdcp& pdcp, srsran::task_scheduler& sched, asn1::rrc_nr::ue_nr_cap_s& cap)
 {
-  using namespace asn1::rrc_nr;
   asn1::rrc_nr::dl_dcch_msg_s message;
   auto&                       request = message.msg.set_c1().set_ue_cap_enquiry().crit_exts.set_ue_cap_enquiry();
   request.ue_cap_rat_request_list.resize(1);
@@ -713,9 +725,21 @@ static int test_n78_capabilities(srsue::rrc_nr&          ue,
   const auto& list = response.msg.c1().ue_cap_info().crit_exts.ue_cap_info().ue_cap_rat_container_list;
   TESTASSERT(list.size() == 1 && list[0].rat_type == asn1::rrc_nr::rat_type_opts::nr);
   asn1::cbit_ref container(list[0].ue_cap_rat_container.data(), list[0].ue_cap_rat_container.size());
-  ue_nr_cap_s    cap;
   TESTASSERT(cap.unpack(container) == asn1::SRSASN_SUCCESS);
   TESTASSERT(cap.rf_params.supported_band_list_nr.size() == 1);
+  return SRSRAN_SUCCESS;
+}
+
+static int test_n78_capabilities(srsue::rrc_nr&          ue,
+                                 dummy_pdcp&             pdcp,
+                                 srsran::task_scheduler& sched,
+                                 uint32_t                width,
+                                 bool                    initial_15khz,
+                                 bool                    dedicated)
+{
+  using namespace asn1::rrc_nr;
+  ue_nr_cap_s cap;
+  TESTASSERT(read_nr_capabilities(ue, pdcp, sched, cap) == SRSRAN_SUCCESS);
   const auto& band = cap.rf_params.supported_band_list_nr[0];
   TESTASSERT(band.band_nr == 78 && band.ch_bws_dl_present && band.ch_bws_ul_present);
   // TS 38.306. FR1 uses a ten-bit bitmap plus an extension for 70 MHz and a feature-set flag for 90 MHz.
@@ -788,7 +812,7 @@ rrc_nr_tdd_bwp_test(uint32_t width, srsran_subcarrier_spacing_t common_scs, uint
       ue.init(&phy, &mac, &rlc, &pdcp, &sdap, &gw, &nas, nullptr, &sim, task_sched.get_timer_handler(), &stack, args) ==
       SRSRAN_SUCCESS);
 
-  TESTASSERT(select_n78_cell(ue, phy, args) == SRSRAN_SUCCESS);
+  TESTASSERT(select_tdd_cell(ue, phy, args, (args.nof_prb == 24 || initial_15khz) ? 2 : 0) == SRSRAN_SUCCESS);
   // Adapt the SCS-specific grids in SIB1 from the 20 MHz OCUDU test cell.
   auto                            sib = n78_sib1();
   asn1::cbit_ref                  sib_bits(sib.data(), sib.size());
@@ -1010,11 +1034,121 @@ rrc_nr_tdd_bwp_test(uint32_t width, srsran_subcarrier_spacing_t common_scs, uint
   return SRSRAN_SUCCESS;
 }
 
+static int
+test_n257_cell(uint32_t width, uint32_t ssb_arfcn, uint32_t coreset0_idx, const char* sib1_hex, bool mapped_ssb = false)
+{
+  srsran::task_scheduler    task_sched{512, 100};
+  srsran::task_sched_handle handle(&task_sched);
+  srsue::rrc_nr             ue(handle);
+  dummy_phy                 phy;
+  dummy_mac                 mac;
+  dummy_rlc                 rlc;
+  dummy_pdcp                pdcp;
+  dummy_sdap                sdap;
+  dummy_gw                  gw;
+  dummy_nas                 nas;
+  dummy_sim                 sim;
+  dummy_stack               stack;
+  rrc_nr_args_t             args = {};
+  args.supported_bands_nr.push_back(257);
+  args.dl_nr_arfcn  = mapped_ssb ? 2079161 : 2079163;
+  args.ssb_nr_arfcn = ssb_arfcn;
+  args.ssb_scs = args.scs = srsran_subcarrier_spacing_120kHz;
+  args.nof_prb            = srsran_fr2_nof_prb(width, args.scs);
+  args.srate_hz           = srsran_min_symbol_sz_rb(args.nof_prb) * 120000;
+  TESTASSERT(
+      ue.init(&phy, &mac, &rlc, &pdcp, &sdap, &gw, &nas, nullptr, &sim, task_sched.get_timer_handler(), &stack, args) ==
+      SRSRAN_SUCCESS);
+  TESTASSERT(select_tdd_cell(ue, phy, args, coreset0_idx, mapped_ssb) == SRSRAN_SUCCESS);
+  TESTASSERT(phy.current.ssb.pattern == SRSRAN_SSB_PATTERN_D);
+  const double center_hz = mapped_ssb ? 27999.72e6 : 27999.84e6;
+  TESTASSERT(phy.current.carrier.dl_center_frequency_hz == center_hz);
+  TESTASSERT(phy.current.carrier.ul_center_frequency_hz == center_hz);
+
+  asn1::dyn_octstring sib;
+  sib.from_string(sib1_hex);
+  auto pdu = srsran::make_byte_buffer();
+  pdu->append_bytes(sib.data(), sib.size());
+  ue.write_pdu_bcch_dlsch(std::move(pdu));
+  const auto& cfg = phy.current;
+  TESTASSERT(phy.changes == 1 && cfg.carrier.nof_prb == args.nof_prb && cfg.carrier.scs == args.scs);
+  TESTASSERT(cfg.apply_t_offset && cfg.t_offset == 13792);
+  TESTASSERT(cfg.prach_nr_tdd && cfg.prach.config_idx == 112 && cfg.prach.zero_corr_zone == 13);
+  TESTASSERT(cfg.prach.num_ra_preambles == 4);
+  TESTASSERT(cfg.prach.freq_offset == (args.nof_prb - 12) / 2);
+  TESTASSERT(cfg.duplex.tdd.pattern1.period_us == 1250);
+  TESTASSERT(cfg.duplex.tdd.pattern1.nof_dl_symbols == 8);
+  for (uint32_t slot = 0; slot != 80; ++slot) {
+    TESTASSERT(srsran_duplex_nr_is_ul(&cfg.duplex, args.scs, slot) == (slot % 10 >= 3));
+    TESTASSERT(srsran_duplex_nr_is_dl(&cfg.duplex, args.scs, slot) == (slot % 10 < 3));
+  }
+  ue.set_phy_config_complete(true);
+  task_sched.run_pending_tasks();
+  TESTASSERT(rlc.last_lcid == 0 && rlc.last_sdu != nullptr && rlc.last_sdu->N_bytes == 6);
+
+  asn1::rrc_nr::ue_nr_cap_s cap;
+  TESTASSERT(read_nr_capabilities(ue, pdcp, task_sched, cap) == SRSRAN_SUCCESS);
+  TESTASSERT(cap.rf_params.supported_band_list_nr[0].band_nr == 257 && cap.phy_params.phy_params_fr2_present);
+  const auto& dl = cap.feature_sets.feature_sets_dl_per_cc;
+  const auto& ul = cap.feature_sets.feature_sets_ul_per_cc;
+  TESTASSERT(dl.size() == 1 && ul.size() == 1);
+  TESTASSERT(dl[0].supported_subcarrier_spacing_dl.to_number() == 120 &&
+             dl[0].supported_bw_dl.fr2().to_number() == width);
+  TESTASSERT(ul[0].supported_subcarrier_spacing_ul.to_number() == 120 &&
+             ul[0].supported_bw_ul.fr2().to_number() == width);
+  return SRSRAN_SUCCESS;
+}
+
 int main(int argc, char** argv)
 {
   srslog::init();
   if (argc == 2 && std::string(argv[1]) == "--tdd-bwp") {
     return rrc_nr_tdd_bwp_test(20, srsran_subcarrier_spacing_30kHz, 24);
+  }
+
+  if (argc == 2 && std::string(argv[1]) == "--n257") {
+    // BCCH-DL-SCH captures from the 120 kHz OpenISAC-Edge cell at each FR2 channel bandwidth.
+    TESTASSERT(
+        test_n257_cell(
+            50,
+            2079163,
+            1,
+            "748101701040040200000e000cd8001805212000182000c3e02050c00c429ae1b3704020000100800041a23524121304803f"
+            "70760000c3ee214d7623800ad664b86c3c0593b441b8a37186e38dc81b92372c6fbf56c70f808023301401c162da08a0000000") ==
+        SRSRAN_SUCCESS);
+    TESTASSERT(
+        test_n257_cell(
+            50,
+            2079163,
+            1,
+            "748101701040040200000e000cd8001805212000182000c3e02050c00c429ae1b3704020000100800041a23524121304803f"
+            "70720000c3ee214d7623800ad664b86c3c0593b441b8a37186e38dc81b92372c6fbf56c70f808023301401c162da08a0000000",
+            true) == SRSRAN_SUCCESS);
+    TESTASSERT(
+        test_n257_cell(
+            100,
+            2078875,
+            1,
+            "748101701040040200000e000cd80018052120002c2000c82020518c0c8ba6e1b3704020000100800041a23524121304803f"
+            "6d460000c82e45d37623801bd664b86c3c0593b441b8a37186e38dc81b92372c6fbf56c70f808023301401c162da08a0000000") ==
+        SRSRAN_SUCCESS);
+    TESTASSERT(
+        test_n257_cell(
+            200,
+            2078011,
+            1,
+            "748101701040040200000e000cd8001805212000202000d0602053180d1972e1b3704020000100800041a23524121304803f"
+            "67160000d06e8cb97623803cd664b86c3c0593b441b8a37186e38dc81b92372c6fbf56c70f808023301401c162da08a0000000") ==
+        SRSRAN_SUCCESS);
+    TESTASSERT(
+        test_n257_cell(
+            400,
+            2076283,
+            0,
+            "748101701040040200000e000cd8001805212000082000e0e02056300c1bece1b3704020000100800041a23524121304803f"
+            "5ab60000e0ee0df67623807ed664b86c3c0593b441b8a37186e38dc81b92372c6fbf56c70f808023301401c162da08a0000000") ==
+        SRSRAN_SUCCESS);
+    return SRSRAN_SUCCESS;
   }
 
   if (argc == 2 && std::string(argv[1]) == "--tdd-grids") {

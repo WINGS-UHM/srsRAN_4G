@@ -443,7 +443,7 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
   phy_cfg.prach_nr_tdd = serving_cell.tdd_ul_dl_cfg_common_present;
   if (phy_cfg.prach_nr_tdd) {
     auto        carrier  = phy_cfg.carrier;
-    const auto* row      = srsran_prach_nr_get_cfg_fr1_unpaired(rach_cfg.rach_cfg_generic.prach_cfg_idx);
+    const auto* row      = srsran_prach_nr_get_cfg_tdd(carrier.scs, rach_cfg.rach_cfg_generic.prach_cfg_idx);
     const bool  is_short = row && row->preamble_format >= SRSRAN_PRACH_NR_A1;
     const bool  short_root =
         rach_cfg.prach_root_seq_idx.type() == rach_cfg_common_s::prach_root_seq_idx_c_::types_opts::l139;
@@ -584,7 +584,8 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
         break;
     }
   } else {
-    phy_cfg.t_offset = 25600;
+    // TS 38.133 Table 7.1.2-2. In FR2 the offset is implicit in the frequency range.
+    phy_cfg.t_offset = phy_cfg.ssb.pattern == SRSRAN_SSB_PATTERN_D ? 13792 : 25600;
   }
 
   // Apply the SIB1 offset once. Later BWP reconfigurations must preserve timing advance acquired in the RAR.
@@ -837,6 +838,23 @@ int rrc_nr::send_ue_capability_info(const asn1::rrc_nr::ue_cap_enquiry_s& msg)
       for (const auto band : args.supported_bands_nr) {
         band_nr_s band_nr;
         band_nr.band_nr = band;
+        if (rrc_eutra == nullptr && band == 257 && args.supported_bands_nr.size() == 1) {
+          // The FR2 per-CC feature set signals the bandwidth of the configured single carrier.
+          feature_set_dl_per_cc_s dl;
+          feature_set_ul_per_cc_s ul;
+          uint32_t                width = srsran_fr2_bandwidth_mhz(args.nof_prb, args.scs);
+          if (args.scs != srsran_subcarrier_spacing_120kHz ||
+              !asn1::number_to_enum(dl.supported_bw_dl.set_fr2(), width)) {
+            logger.error("Unsupported n257 carrier for UE capabilities");
+            return SRSRAN_ERROR;
+          }
+          dl.supported_subcarrier_spacing_dl       = subcarrier_spacing_opts::khz120;
+          ul.supported_subcarrier_spacing_ul       = subcarrier_spacing_opts::khz120;
+          ul.supported_bw_ul                       = dl.supported_bw_dl;
+          ue_cap.phy_params.phy_params_fr2_present = true;
+          ue_cap.feature_sets.feature_sets_dl_per_cc.push_back(dl);
+          ue_cap.feature_sets.feature_sets_ul_per_cc.push_back(ul);
+        }
         if (rrc_eutra == nullptr && band == 78 && args.supported_bands_nr.size() == 1 &&
             phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD && meas_cells.serving_cell().has_sib1()) {
           fill_n78_capabilities(
@@ -1535,9 +1553,8 @@ bool rrc_nr::apply_dl_common_cfg(const asn1::rrc_nr::dl_cfg_common_s& dl_cfg_com
         // Load CORESET Zero
         if (pdcch_cfg_common.ctrl_res_set_zero_present) {
           // Get pointA and SSB absolute frequencies
-          double pointA_abs_freq_Hz =
-              phy_cfg.carrier.dl_center_frequency_hz -
-              phy_cfg.carrier.nof_prb * SRSRAN_NRE * SRSRAN_SUBC_SPACING_NR(phy_cfg.carrier.scs) / 2;
+          double pointA_abs_freq_Hz = srsran::srsran_band_helper::get_abs_freq_point_a_from_center_freq(
+              phy_cfg.carrier.nof_prb, phy_cfg.carrier.dl_center_frequency_hz, phy_cfg.carrier.scs);
           double ssb_abs_freq_Hz = phy_cfg.carrier.ssb_center_freq_hz;
 
           // Calculate integer SSB to pointA frequency offset in Hz
@@ -1656,8 +1673,14 @@ bool rrc_nr::apply_ul_common_cfg(const asn1::rrc_nr::ul_cfg_common_s& ul_cfg_com
 
   if (ul_cfg_common.freq_info_ul_present && ul_cfg_common.freq_info_ul.absolute_freq_point_a_present) {
     // Update UL frequency point if provided
-    phy_cfg.carrier.ul_center_frequency_hz = bands.get_center_freq_from_abs_freq_point_a(
-        phy_cfg.carrier.nof_prb, ul_cfg_common.freq_info_ul.absolute_freq_point_a);
+    const auto& carrier = phy_cfg.carrier;
+    const auto  point_a = ul_cfg_common.freq_info_ul.absolute_freq_point_a;
+    if (carrier.scs == srsran_subcarrier_spacing_120kHz) {
+      phy_cfg.carrier.ul_center_frequency_hz =
+          bands.get_center_freq_from_abs_freq_point_a(carrier.nof_prb, point_a, carrier.scs, carrier.offset_to_carrier);
+    } else {
+      phy_cfg.carrier.ul_center_frequency_hz = bands.get_center_freq_from_abs_freq_point_a(carrier.nof_prb, point_a);
+    }
   }
   if (ul_cfg_common.init_ul_bwp_present) {
     if (ul_cfg_common.init_ul_bwp.rach_cfg_common_present) {

@@ -126,10 +126,86 @@ static int test_tdd(void)
   return SRSRAN_SUCCESS;
 }
 
+static int test_fr2(void)
+{
+  const srsran_subcarrier_spacing_t scs    = srsran_subcarrier_spacing_120kHz;
+  srsran_duplex_config_nr_t         duplex = {};
+  duplex.mode                              = SRSRAN_DUPLEX_MODE_TDD;
+  duplex.tdd.pattern1.period_us            = 1250;
+  duplex.tdd.pattern1.nof_dl_slots         = 2;
+  duplex.tdd.pattern1.nof_dl_symbols       = 8;
+  duplex.tdd.pattern1.nof_ul_slots         = 7;
+  uint32_t symbol                          = 0;
+  // TS 38.211 Table 6.3.3.2-4, row 112. Each 60 kHz reference slot gives two 120 kHz slots.
+  for (uint32_t slot = 0; slot < 32 * 80; ++slot) {
+    uint32_t y        = (slot / 80) % 16;
+    bool     expected = (y == 1 || y == 2) && slot % 10 >= 8;
+    TESTASSERT(srsran_prach_nr_tdd_occasion(&duplex, scs, 112, slot, &symbol) == expected);
+    TESTASSERT(!expected || symbol == 0);
+  }
+  TESTASSERT(srsran_prach_nr_get_cfg_tdd(scs, 89) == NULL);
+  TESTASSERT(srsran_prach_nr_get_cfg_tdd(scs, 256) == NULL);
+  TESTASSERT(!srsran_prach_nr_b4_is_occasion(&duplex, scs, 88));
+
+  srsran_carrier_nr_t carrier = {};
+  carrier.scs                 = scs;
+  carrier.nof_prb             = 32;
+  carrier.fft_size            = 512;
+  srsran_prach_cfg_t cfg      = {};
+  cfg.config_idx              = 112;
+  cfg.num_ra_preambles        = 64;
+  cfg.freq_offset             = 10;
+  cfg.root_seq_idx            = 1;
+  cfg.zero_corr_zone          = 1;
+  cf_t* samples               = srsran_vec_cf_malloc(7704);
+  TESTASSERT(samples != NULL);
+  // B4 consists of twelve 512-sample repetitions. The CP grows by 32 samples at a half-subframe boundary.
+  TESTASSERT(srsran_prach_nr_tdd_gen(&carrier, &cfg, 88, 0, 63, samples, 7704) == 266 + 12 * 512);
+  TESTASSERT(srsran_prach_nr_tdd_gen(&carrier, &cfg, 89, 0, 63, samples, 7672) == 234 + 12 * 512);
+  TESTASSERT(memcmp(samples, samples + 512, 234 * sizeof(cf_t)) == 0);
+  TESTASSERT(memcmp(samples + 234, samples + 234 + 512, 11 * 512 * sizeof(cf_t)) == 0);
+  TESTASSERT(srsran_prach_nr_b4_gen(&carrier, &cfg, 89, 0, samples, 7672) < 0);
+  cfg.freq_offset = 21;
+  TESTASSERT(srsran_prach_nr_tdd_gen(&carrier, &cfg, 89, 0, 0, samples, 7672) < 0);
+  cfg.freq_offset = 10;
+
+  // Exercise every supported row at its last time-domain occasion, including starts at symbol seven.
+  duplex.tdd.pattern1.period_us      = 10000;
+  duplex.tdd.pattern1.nof_dl_slots   = 0;
+  duplex.tdd.pattern1.nof_dl_symbols = 0;
+  duplex.tdd.pattern1.nof_ul_slots   = 80;
+  uint32_t count                     = 0;
+  for (cfg.config_idx = 0; cfg.config_idx < 256; ++cfg.config_idx) {
+    const prach_nr_config_t* row = srsran_prach_nr_get_cfg_tdd(scs, cfg.config_idx);
+    if (!row) {
+      TESTASSERT(!srsran_prach_nr_tdd_occasion(&duplex, scs, cfg.config_idx, 88, &symbol));
+      continue;
+    }
+    uint32_t slot = 0;
+    while (slot < row->x * 80 && !srsran_prach_nr_tdd_occasion(&duplex, scs, cfg.config_idx, slot, &symbol)) {
+      ++slot;
+    }
+    TESTASSERT(slot < row->x * 80 && symbol == row->starting_symbol);
+    TESTASSERT(row->nof_prach_slots == 2 || slot % 2 == 1);
+    uint32_t last     = symbol + (row->nof_occasions - 1) * row->duration;
+    uint32_t capacity = slot % 4 == 0 ? 7704 : 7672;
+    int      length   = srsran_prach_nr_tdd_gen(&carrier, &cfg, slot, last, 63, samples, capacity);
+    TESTASSERT(length > 0 && length <= capacity);
+    uint32_t offset = last * (512 + 36) + (last > 0 && slot % 4 == 0 ? 32 : 0);
+    TESTASSERT(!offset || srsran_vec_avg_power_cf(samples, offset) == 0.0f);
+    TESTASSERT(srsran_prach_nr_tdd_gen(&carrier, &cfg, slot, last, 63, samples, length - 1) < 0);
+    ++count;
+  }
+  free(samples);
+  TESTASSERT(count == 179);
+  return SRSRAN_SUCCESS;
+}
+
 int main(void)
 {
   TESTASSERT(test_tables(srsran_subcarrier_spacing_15kHz) == SRSRAN_SUCCESS);
   TESTASSERT(test_tables(srsran_subcarrier_spacing_30kHz) == SRSRAN_SUCCESS);
   TESTASSERT(test_tdd() == SRSRAN_SUCCESS);
+  TESTASSERT(test_fr2() == SRSRAN_SUCCESS);
   return SRSRAN_SUCCESS;
 }

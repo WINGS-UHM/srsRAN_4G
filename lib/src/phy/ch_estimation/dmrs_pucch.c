@@ -89,7 +89,7 @@ int srsran_dmrs_pucch_format1_put(const srsran_pucch_nr_t*            q,
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 1 resource");
     return SRSRAN_ERROR;
   }
@@ -170,7 +170,7 @@ int srsran_dmrs_pucch_format1_estimate(const srsran_pucch_nr_t*            q,
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 1 resource");
     return SRSRAN_ERROR;
   }
@@ -353,7 +353,7 @@ int srsran_dmrs_pucch_format2_put(const srsran_pucch_nr_t*            q,
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 1 resource");
     return SRSRAN_ERROR;
   }
@@ -394,7 +394,7 @@ int srsran_dmrs_pucch_format2_estimate(const srsran_pucch_nr_t*            q,
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  if (srsran_pucch_nr_cfg_resource_valid(resource) < SRSRAN_SUCCESS) {
+  if (srsran_pucch_nr_cfg_resource_valid_bwp(resource, q->carrier.nof_prb) < SRSRAN_SUCCESS) {
     ERROR("Invalid PUCCH format 1 resource");
     return SRSRAN_ERROR;
   }

@@ -56,6 +56,30 @@ static int test_packing_unpacking()
   return SRSRAN_SUCCESS;
 }
 
+static int test_fr2_mib(void)
+{
+  srsran_mib_nr_t mib = {};
+  mib.sfn             = 1023;
+  mib.ssb_idx         = 63;
+  mib.ssb_offset      = 10;
+  mib.coreset0_idx    = 1;
+  for (uint32_t i = 0; i != 2; ++i) {
+    mib.scs_common           = i ? srsran_subcarrier_spacing_120kHz : srsran_subcarrier_spacing_60kHz;
+    srsran_pbch_msg_nr_t msg = {};
+    TESTASSERT(srsran_pbch_msg_nr_mib_pack(&mib, &msg) == SRSRAN_SUCCESS);
+    // With Lmax = 64 the additional bits carry the SSB index, not the high bit of k_SSB.
+    msg.k_ssb_msb           = 1;
+    srsran_mib_nr_t decoded = {};
+    TESTASSERT(srsran_pbch_msg_nr_mib_unpack_fr(&msg, &decoded, true) == SRSRAN_SUCCESS);
+    TESTASSERT(decoded.scs_common == mib.scs_common && decoded.ssb_offset == 10);
+    TESTASSERT(decoded.sfn == 1023 && decoded.ssb_idx == 63 && decoded.coreset0_idx == 1);
+    TESTASSERT(srsran_pbch_msg_nr_mib_unpack(&msg, &decoded) == SRSRAN_SUCCESS);
+    TESTASSERT(decoded.ssb_offset == 26);
+    TESTASSERT(decoded.scs_common == (i ? srsran_subcarrier_spacing_30kHz : srsran_subcarrier_spacing_15kHz));
+  }
+  return SRSRAN_SUCCESS;
+}
+
 static void usage(char* prog)
 {
   printf("Usage: %s [cpndv]\n", prog);
@@ -88,7 +112,7 @@ int main(int argc, char** argv)
   int ret    = SRSRAN_ERROR;
   random_gen = srsran_random_init(1234);
 
-  if (test_packing_unpacking() < SRSRAN_SUCCESS) {
+  if (test_packing_unpacking() < SRSRAN_SUCCESS || test_fr2_mib() < SRSRAN_SUCCESS) {
     goto clean_exit;
   }
 

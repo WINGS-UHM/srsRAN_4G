@@ -96,6 +96,12 @@ public:
    */
   double get_center_freq_from_abs_freq_point_a(uint32_t nof_prb, uint32_t freq_point_a_arfcn);
 
+  /// Convert Point A to the centre of an SCS-specific carrier. The offset is expressed in PRBs at that SCS.
+  double get_center_freq_from_abs_freq_point_a(uint32_t                    nof_prb,
+                                               uint32_t                    freq_point_a_arfcn,
+                                               srsran_subcarrier_spacing_t scs,
+                                               uint32_t                    offset_to_carrier = 0);
+
   /**
    * @brief Compute the absolute pointA for a NR carrier from its bandwidth and the center frequency
    *
@@ -104,6 +110,12 @@ public:
    * @return Absolute Point A frequency in Hz
    */
   double get_abs_freq_point_a_from_center_freq(uint32_t nof_prb, double center_freq);
+
+  /// Compute Point A in Hz for a carrier with a known grid spacing and offset in PRBs.
+  static double get_abs_freq_point_a_from_center_freq(uint32_t                    nof_prb,
+                                                      double                      center_freq,
+                                                      srsran_subcarrier_spacing_t scs,
+                                                      uint32_t                    offset_to_carrier = 0);
 
   /**
    * @brief Compute the absolute frequency point A for a arfcn
@@ -124,7 +136,7 @@ public:
    * @param min_center_freq_hz center frequency above which the SSB absolute frequency must be.
    * @return absolute frequency of the SSB in arfcn notation.
    */
-  uint32_t find_lower_bound_abs_freq_ssb(uint16_t band, srsran_subcarrier_spacing_t scs, uint32_t min_center_freq_hz);
+  uint32_t find_lower_bound_abs_freq_ssb(uint16_t band, srsran_subcarrier_spacing_t scs, double min_center_freq_hz);
 
   /**
    * @brief Compute the absolute frequency of the SSB for a DL ARFCN and a band. This finds an SSB center frequency
@@ -230,7 +242,7 @@ public:
 private:
   // internal helper
 
-  // Elements of TS 38.101-1 Table 5.2-1: NR operating bands in FR1
+  // NR operating bands in TS 38.101-1 and TS 38.101-2, Table 5.2-1.
   struct nr_operating_band {
     uint16_t             band;
     uint32_t             F_UL_low;  // in MHz
@@ -239,8 +251,8 @@ private:
     uint32_t             F_DL_high; // in MHz
     srsran_duplex_mode_t duplex_mode;
   };
-  static const uint32_t nof_nr_operating_band_fr1                                                  = 32;
-  static constexpr std::array<nr_operating_band, nof_nr_operating_band_fr1> nr_operating_bands_fr1 = {{
+  static const uint32_t nof_nr_operating_bands                                              = 36;
+  static constexpr std::array<nr_operating_band, nof_nr_operating_bands> nr_operating_bands = {{
       // clang-format off
     {1,  1920, 1080, 2110, 2170, SRSRAN_DUPLEX_MODE_FDD},
     {2,  1850, 1810, 1930, 1990, SRSRAN_DUPLEX_MODE_FDD},
@@ -273,7 +285,11 @@ private:
     {82, 832,  862,  0,    0,    SRSRAN_DUPLEX_MODE_SUL},
     {83, 703,  748,  0,    0,    SRSRAN_DUPLEX_MODE_SUL},
     {84, 1920, 1980, 0,    0,    SRSRAN_DUPLEX_MODE_SUL},
-    {86, 1710, 1780, 0,    0,    SRSRAN_DUPLEX_MODE_SUL}
+    {86, 1710, 1780, 0,    0,    SRSRAN_DUPLEX_MODE_SUL},
+    {257, 26500, 29500, 26500, 29500, SRSRAN_DUPLEX_MODE_TDD},
+    {258, 24250, 27500, 24250, 27500, SRSRAN_DUPLEX_MODE_TDD},
+    {260, 37000, 40000, 37000, 40000, SRSRAN_DUPLEX_MODE_TDD},
+    {261, 27500, 28350, 27500, 28350, SRSRAN_DUPLEX_MODE_TDD}
       // clang-format on
   }};
 
@@ -385,10 +401,10 @@ private:
   static const uint32_t nof_nr_bands_fr2                                   = 8;
   static constexpr std::array<nr_band, nof_nr_bands_fr2> nr_band_table_fr2 = {
       {{257, KHZ_60, 2054166, 1, 2104165, 2054166, 1, 2104165},
-       {257, KHZ_120, 2054167, 2, 2104165, 2054167, 20, 2104165},
+       {257, KHZ_120, 2054167, 2, 2104165, 2054167, 2, 2104165},
 
        {258, KHZ_60, 2016667, 1, 2070832, 2016667, 1, 2070832},
-       {258, KHZ_120, 2016667, 2, 2070831, 2016667, 2, 2070832},
+       {258, KHZ_120, 2016667, 2, 2070831, 2016667, 2, 2070831},
 
        {260, KHZ_60, 2229166, 1, 2279165, 2229166, 1, 2279165},
        {260, KHZ_120, 2229167, 2, 2279165, 2229167, 2, 2279165},
@@ -396,7 +412,7 @@ private:
        {261, KHZ_60, 2070833, 1, 2084999, 2070833, 1, 2084999},
        {261, KHZ_120, 2070833, 2, 2084999, 2070833, 2, 2084999}}};
 
-  // Elements of TS 38.101-1 Table 5.4.3.3-1 : Applicable SS raster entries per operating band
+  // Applicable SS raster entries per operating band, TS 38.104 section 5.4.3.3.
   struct nr_band_ss_raster {
     uint16_t                    band;
     srsran_subcarrier_spacing_t scs;
@@ -405,7 +421,7 @@ private:
     uint32_t                    gscn_step;
     uint32_t                    gscn_last;
   };
-  static const uint32_t nof_nr_band_ss_raster                                                   = 29;
+  static const uint32_t nof_nr_band_ss_raster                                                   = 30;
   static constexpr std::array<nr_band_ss_raster, nof_nr_band_ss_raster> nr_band_ss_raster_table = {{
       {1, srsran_subcarrier_spacing_15kHz, SRSRAN_SSB_PATTERN_A, 5279, 1, 5419},
       {2, srsran_subcarrier_spacing_15kHz, SRSRAN_SSB_PATTERN_A, 4829, 1, 4969},
@@ -436,6 +452,7 @@ private:
       {77, srsran_subcarrier_spacing_30kHz, SRSRAN_SSB_PATTERN_C, 7711, 1, 8329},
       {78, srsran_subcarrier_spacing_30kHz, SRSRAN_SSB_PATTERN_C, 7711, 1, 8051},
       {79, srsran_subcarrier_spacing_30kHz, SRSRAN_SSB_PATTERN_C, 8480, 16, 8880},
+      {257, srsran_subcarrier_spacing_120kHz, SRSRAN_SSB_PATTERN_D, 22388, 1, 22558},
   }};
 };
 

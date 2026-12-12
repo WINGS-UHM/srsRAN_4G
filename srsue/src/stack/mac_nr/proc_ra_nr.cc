@@ -366,7 +366,10 @@ void proc_ra_nr::prach_sent(uint32_t tti, uint32_t s_id, uint32_t t_id, uint32_t
     uint32_t slots_per_sf = rach_cfg.slots_per_subframe;
     uint32_t delay_slots  = slots_per_sf == 1 ? 3 : 1;
     if (rach_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD) {
-      auto scs    = slots_per_sf == 1 ? srsran_subcarrier_spacing_15kHz : srsran_subcarrier_spacing_30kHz;
+      uint32_t scs = 0;
+      while (scs < SRSRAN_NR_MAX_NUMEROLOGY && SRSRAN_NSLOTS_PER_SF_NR(scs) < slots_per_sf) {
+        ++scs;
+      }
       delay_slots = 1;
       while (delay_slots < 20 * slots_per_sf && !srsran_duplex_nr_is_dl(&rach_cfg.duplex, scs, tti + delay_slots)) {
         ++delay_slots;

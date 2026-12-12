@@ -42,6 +42,7 @@ cc_worker::cc_worker(uint32_t cc_idx_, srslog::basic_logger& log, state& phy_sta
 
   srsran_ssb_args_t ssb_args = {};
   ssb_args.max_srate_hz      = std::max(SRSRAN_SSB_DEFAULT_MAX_SRATE_HZ, phy.args.srate_hz);
+  ssb_args.min_scs           = phy.args.ssb_min_scs;
   ssb_args.enable_measure    = true;
   ssb_args.enable_decode     = true;
   ssb_args.enable_search     = true;

@@ -6,6 +6,7 @@
 #include "srsran/common/string_helpers.h"
 #include "srsran/config.h"
 #include "srsran/support/srsran_assert.h"
+#include <cmath>
 #include <list>
 #include <string>
 #include <unistd.h>
@@ -15,9 +16,6 @@ namespace srsran {
 radio::radio()
 {
   zeros.resize(SRSRAN_SF_LEN_MAX, 0);
-  for (uint32_t i = 0; i < SRSRAN_MAX_CHANNELS; i++) {
-    dummy_buffers[i].resize(SRSRAN_SF_LEN_MAX * SRSRAN_NOF_SF_X_FRAME, 0);
-  }
 }
 
 radio::~radio()
@@ -190,15 +188,20 @@ int radio::init(const rf_args_t& args, phy_interface_radio* phy_)
     }
   }
 
-  // It is not expected that any application tries to receive more than max_resamp_buf_sz_ms
-  if (std::isnormal(fix_srate_hz)) {
-    size_t resamp_buf_sz = (max_resamp_buf_sz_ms * fix_srate_hz) / 1000;
-    for (auto& buf : rx_buffer) {
-      buf.resize(resamp_buf_sz);
+  // Size the scratch buffers for the configured channels only. A single 400 MHz carrier already
+  // requires 491520 samples per subframe, including while the UE is waiting for its first tune.
+  size_t sf_samples = SRSRAN_SF_LEN_MAX;
+  if (std::isnormal(fix_srate_hz) && fix_srate_hz > 0) {
+    sf_samples           = static_cast<size_t>(std::ceil(fix_srate_hz / 1000.0));
+    size_t resamp_buf_sz = max_resamp_buf_sz_ms * sf_samples;
+    for (uint32_t ch = 0; ch < nof_channels; ++ch) {
+      rx_buffer[ch].resize(resamp_buf_sz);
+      tx_buffer[ch].resize(resamp_buf_sz);
     }
-    for (auto& buf : tx_buffer) {
-      buf.resize(resamp_buf_sz);
-    }
+    zeros.resize(std::max(zeros.size(), sf_samples), 0);
+  }
+  for (uint32_t ch = 0; ch < nof_channels_x_dev; ++ch) {
+    dummy_buffers[ch].resize(std::max<size_t>(SRSRAN_SF_LEN_MAX * SRSRAN_NOF_SF_X_FRAME, sf_samples));
   }
 
   // Frequency offset
@@ -353,11 +356,6 @@ bool radio::rx_dev(const uint32_t& device_idx, const rf_buffer_interface& buffer
 
   void* radio_buffers[SRSRAN_MAX_CHANNELS] = {};
 
-  // Discard channels not allocated, need to point to valid buffer
-  for (uint32_t i = 0; i < SRSRAN_MAX_CHANNELS; i++) {
-    radio_buffers[i] = dummy_buffers[i].data();
-  }
-
   if (not map_channels(rx_channel_mapping, device_idx, 0, buffer, radio_buffers)) {
     logger.error("Mapping logical channels to physical channels for transmission");
     return false;
@@ -378,6 +376,17 @@ bool radio::rx_dev(const uint32_t& device_idx, const rf_buffer_interface& buffer
 
   // Subtract number of offset samples
   rx_offset_n.at(device_idx) = nof_samples_offset - ((int)nof_samples - (int)buffer.get_nof_samples());
+
+  // Before the first tune, a channel can still be unmapped. An FR2 read can exceed a full LTE frame.
+  const uint32_t capacity = std::max(nof_samples, buffer.get_nof_samples());
+  for (uint32_t i = 0; i < nof_channels_x_dev; ++i) {
+    if (radio_buffers[i] == nullptr) {
+      if (dummy_buffers[i].size() < capacity) {
+        dummy_buffers[i].resize(capacity);
+      }
+      radio_buffers[i] = dummy_buffers[i].data();
+    }
+  }
 
   int ret =
       srsran_rf_recv_with_time_multi(&rf_devices[device_idx], radio_buffers, nof_samples, true, full_secs, frac_secs);
@@ -591,8 +600,11 @@ bool radio::tx_dev(const uint32_t& device_idx, rf_buffer_interface& buffer, cons
 
   void* radio_buffers[SRSRAN_MAX_CHANNELS] = {};
 
-  // Discard channels not allocated, need to point to valid buffer
-  for (uint32_t i = 0; i < SRSRAN_MAX_CHANNELS; i++) {
+  // Unallocated channels must have enough zero samples for the whole burst.
+  if (zeros.size() < nof_samples) {
+    zeros.resize(nof_samples, 0);
+  }
+  for (uint32_t i = 0; i < nof_channels_x_dev; i++) {
     radio_buffers[i] = zeros.data();
   }
 

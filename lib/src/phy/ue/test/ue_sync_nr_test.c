@@ -8,6 +8,7 @@
 #include "srsran/phy/utils/debug.h"
 #include "srsran/phy/utils/ringbuffer.h"
 #include "srsran/phy/utils/vector.h"
+#include <complex.h>
 #include <getopt.h>
 #include <stdlib.h>
 
@@ -232,8 +233,61 @@ static int test_case_1(srsran_ue_sync_nr_t* ue_sync)
   return SRSRAN_SUCCESS;
 }
 
+// Simulate a constant tone across all reads to check phase continuity at the block boundaries.
+static int recv_tone(void* ptr, cf_t** samples, uint32_t length, srsran_timestamp_t* timestamp)
+{
+  uint32_t* position = ptr;
+  srsran_timestamp_init_uint64(timestamp, *position, 61440000);
+  for (uint32_t i = 0; i < length; ++i) {
+    samples[0][i] = cexp(I * 2 * M_PI * 1500 * (*position + i) / 61440000);
+  }
+  *position += length;
+  return (int)length;
+}
+
+static int test_fr2_partial_reads(void)
+{
+  uint32_t position = 0;
+  cf_t*    samples  = srsran_vec_cf_malloc(61440);
+  TESTASSERT(samples != NULL);
+  cf_t*               tmp             = NULL;
+  srsran_ue_sync_nr_t sync            = {};
+  sync.nof_rx_channels                = 1;
+  sync.tmp_buffer                     = &tmp;
+  sync.srate_hz                       = 61.44e6;
+  sync.sf_sz                          = 61440;
+  sync.cfo_hz                         = 1500;
+  sync.recv_obj                       = &position;
+  sync.recv_callback                  = recv_tone;
+  sync.ssb.cfg.scs                    = srsran_subcarrier_spacing_120kHz;
+  sync.sfn                            = 1023;
+  sync.sf_idx                         = 9;
+  srsran_ue_sync_nr_outcome_t outcome = {};
+  TESTASSERT(srsran_ue_sync_nr_zerocopy_partial(&sync, &samples, 0, 15376, &outcome) < 0);
+  sync.state = SRSRAN_UE_SYNC_NR_STATE_TRACK;
+  TESTASSERT(srsran_ue_sync_nr_zerocopy_partial(&sync, &samples, 0, 0, &outcome) < 0);
+  TESTASSERT(srsran_ue_sync_nr_zerocopy_partial(&sync, &samples, 46096, 15345, &outcome) < 0);
+  TESTASSERT(srsran_ue_sync_nr_zerocopy_partial(&sync, &samples, UINT32_MAX, 1, &outcome) < 0);
+  TESTASSERT(position == 0);
+  for (uint32_t i = 0; i != 4; ++i) {
+    const uint32_t begin = position;
+    const uint32_t count = i % 2 == 0 ? 15376 : 15344;
+    TESTASSERT(srsran_ue_sync_nr_zerocopy_partial(&sync, &samples, begin, count, &outcome) == SRSRAN_SUCCESS);
+    TESTASSERT(position == begin + count && outcome.in_sync);
+    TESTASSERT(srsran_timestamp_uint64(&outcome.timestamp, 61440000) == begin);
+    TESTASSERT(outcome.sfn == (i == 3 ? 0 : 1023) && outcome.sf_idx == (i == 3 ? 0 : 9));
+  }
+  TESTASSERT(position == sync.sf_sz);
+  for (uint32_t i = 0; i < sync.sf_sz; ++i) {
+    TESTASSERT(cabsf(samples[i] - 1.0f) < 0.001f);
+  }
+  free(samples);
+  return SRSRAN_SUCCESS;
+}
+
 int main(int argc, char** argv)
 {
+  TESTASSERT(test_fr2_partial_reads() == SRSRAN_SUCCESS);
   int ret = SRSRAN_ERROR;
   parse_args(argc, argv);
 

@@ -40,13 +40,15 @@ static uint32_t ofdm_half_slot_offset(const srsran_ofdm_t* q, uint32_t half_slot
 
 static uint32_t ofdm_plan_idx(const srsran_ofdm_t* q, uint32_t half_slot)
 {
-  return q->cfg.nr_scs == srsran_subcarrier_spacing_60kHz ? 2 * (q->nr_slot % 2) + half_slot : half_slot;
+  // The second pair of plans covers all slots without a half-subframe boundary.
+  bool long_cp = (q->nr_slot * SRSRAN_NSYMB_PER_SLOT_NR) % SRSRAN_EXT_CP_SYMBOL(q->cfg.nr_scs) == 0;
+  return long_cp ? half_slot : half_slot + 2;
 }
 
 void srsran_ofdm_set_nr_slot(srsran_ofdm_t* q, uint32_t slot_idx)
 {
   q->nr_slot = slot_idx % SRSRAN_NSLOTS_PER_SF_NR(q->cfg.nr_scs);
-  if (q->cfg.nr_scs == srsran_subcarrier_spacing_60kHz) {
+  if (q->cfg.nr_scs >= srsran_subcarrier_spacing_60kHz) {
     q->sf_sz = srsran_slot_len_nr(q->nr_slot, q->cfg.nr_scs, q->cfg.symbol_sz);
   }
 }
@@ -63,7 +65,7 @@ static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft
     cfg->symbol_sz = (uint32_t)symbol_sz_err;
   }
 
-  if ((uint32_t)cfg->nr_scs > srsran_subcarrier_spacing_60kHz ||
+  if ((uint32_t)cfg->nr_scs > srsran_subcarrier_spacing_120kHz ||
       (cfg->nr_scs != srsran_subcarrier_spacing_15kHz && (cfg->cp != SRSRAN_CP_NORM || cfg->symbol_sz % 128 != 0)) ||
       (cfg->grid_offset != 0 && (!cfg->keep_dc || cfg->freq_shift_f != 0)) || !isfinite(cfg->grid_offset) ||
       2 * cfg->grid_offset != truncf(2 * cfg->grid_offset) ||
@@ -229,8 +231,8 @@ static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft
     srsran_vec_cf_zero(in_buffer, q->sf_sz);
   }
 
-  // At 60 kHz only even slots contain a long CP. Plan both layouts once.
-  uint32_t nof_plans = cfg->nr_scs == srsran_subcarrier_spacing_60kHz ? 4 : 2;
+  // At 60 and 120 kHz only the first slot of each half-subframe contains a long CP.
+  uint32_t nof_plans = cfg->nr_scs >= srsran_subcarrier_spacing_60kHz ? 4 : 2;
   for (uint32_t slot = 0; slot < nof_plans; slot++) {
     srsran_ofdm_set_nr_slot(q, slot / 2);
     // If Guru DFT was allocated, free
