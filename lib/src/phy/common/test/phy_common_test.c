@@ -20,6 +20,7 @@
  */
 #include "srsran/common/test_common.h"
 #include "srsran/phy/common/phy_common.h"
+#include "srsran/phy/sync/ssb.h"
 
 int srsran_default_rates_test()
 {
@@ -51,9 +52,35 @@ int lte_standard_rates_test()
   return SRSRAN_SUCCESS;
 }
 
+static int nr_30khz_initial_access_test(void)
+{
+  srsran_coreset_t coreset = {};
+  TESTASSERT(srsran_coreset_zero(1,
+                                4950000,
+                                srsran_subcarrier_spacing_30kHz,
+                                srsran_subcarrier_spacing_30kHz,
+                                3,
+                                &coreset) == SRSRAN_SUCCESS);
+  TESTASSERT(coreset.duration == 2);
+  TESTASSERT(coreset.offset_rb == 0);
+  TESTASSERT(srsran_coreset_get_bw(&coreset) == 24);
+  TESTASSERT(srsran_coreset0_ssb_offset(3, srsran_subcarrier_spacing_30kHz, srsran_subcarrier_spacing_30kHz) == 3);
+
+  // SSB pattern C candidates in the two slots of a subframe at 23.04 MHz.
+  srsran_ssb_t ssb = {};
+  ssb.cfg.srate_hz = 23.04e6;
+  ssb.cfg.scs      = srsran_subcarrier_spacing_30kHz;
+  ssb.l_first[0]   = 2;
+  ssb.l_first[1]   = 16;
+  TESTASSERT(srsran_ssb_candidate_sf_offset(&ssb, 0) == 1656);
+  TESTASSERT(srsran_ssb_candidate_sf_offset(&ssb, 1) == 13176);
+  return SRSRAN_SUCCESS;
+}
+
 int main(int argc, char** argv)
 {
   TESTASSERT(srsran_default_rates_test() == SRSRAN_SUCCESS);
   TESTASSERT(lte_standard_rates_test() == SRSRAN_SUCCESS);
+  TESTASSERT(nr_30khz_initial_access_test() == SRSRAN_SUCCESS);
   return SRSRAN_SUCCESS;
 }

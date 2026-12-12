@@ -51,11 +51,11 @@ public:
   int set_sync_cfg(const srsran_ue_sync_nr_cfg_t& cfg);
 
   int  recv_callback(srsran::rf_buffer_t& rf_buffer, srsran_timestamp_t* timestamp);
-  bool run_sfn_sync();
+  bool run_sfn_sync(cf_t* buffer);
   bool run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t& timestamp);
   void run_stack_tti();
 
-  srsran_slot_cfg_t get_slot_cfg();
+  uint32_t get_subframe_idx() const;
 
 private:
   const static int             MIN_TTI_JUMP = 1;    ///< Time gap reported to stack after receiving subframe
@@ -68,8 +68,7 @@ private:
   srsran_timestamp_t           stack_tti_ts_new    = {};
   srsran_timestamp_t           stack_tti_ts        = {};
   bool                         forced_rx_time_init = true; // Rx time sync after first receive from radio
-  srsran::rf_buffer_t          sfn_sync_buff       = {};
-  srsran_slot_cfg_t            slot_cfg            = {};
+  uint32_t                     sf_idx              = 0;
 };
 } // namespace nr
 } // namespace srsue

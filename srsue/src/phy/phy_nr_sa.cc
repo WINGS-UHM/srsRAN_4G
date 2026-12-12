@@ -258,6 +258,21 @@ int phy_nr_sa::set_rar_grant(uint32_t                                       rar_
 
 bool phy_nr_sa::set_config(const srsran::phy_cfg_nr_t& cfg)
 {
+  if (cfg.carrier.nof_prb > args.max_nof_prb) {
+    logger.error("Carrier bandwidth %u PRB exceeds the configured maximum %u PRB",
+                 cfg.carrier.nof_prb,
+                 args.max_nof_prb);
+    return false;
+  }
+
+  const double srate_hz = srsran_min_symbol_sz_rb(cfg.carrier.nof_prb) * SRSRAN_SUBC_SPACING_NR(cfg.carrier.scs);
+  if (cfg.carrier.scs == srsran_subcarrier_spacing_30kHz && std::abs(args.srate_hz - srate_hz) > 1.0) {
+    logger.error("Configured sample rate %.3f MHz does not match the carrier sample rate %.3f MHz",
+                 args.srate_hz / 1e6,
+                 srate_hz / 1e6);
+    return false;
+  }
+
   // Stash NR configuration
   config_nr = cfg;
 

@@ -41,6 +41,7 @@ private:
   uint32_t                                 prach_sf_count     = 0;
   cf_t*                                    prach_ptr          = nullptr;
   float                                    prach_target_power = 0.0f;
+  std::vector<cf_t>                        short_prach;
   uint32_t                                 sf_sz              = 0;
   srsran::phy_cfg_nr_t                     cfg{};
   std::vector<bool>                        pending_cfgs;

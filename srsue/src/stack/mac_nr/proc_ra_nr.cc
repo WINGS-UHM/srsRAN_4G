@@ -100,9 +100,19 @@ void proc_ra_nr::start_by_mac()
 bool proc_ra_nr::is_rar_opportunity(uint32_t tti)
 {
   std::lock_guard<std::mutex> lock(mutex);
-  // TODO replace second "&&"" by rar_timeout_timer.running if timer thread safe and delayed starting (tti+3)
-  if (state == WAITING_FOR_RESPONSE_RECEPTION && ra_window_start > 0 && ra_window_length > 0 &&
-      mac_nr::is_in_window(tti, &ra_window_start, &ra_window_length)) {
+  if (state != WAITING_FOR_RESPONSE_RECEPTION || ra_window_start < 0 || ra_window_length <= 0) {
+    return false;
+  }
+
+  bool in_window;
+  if (rach_cfg.slots_per_subframe == 1) {
+    in_window = ra_window_start > 0 && mac_nr::is_in_window(tti, &ra_window_start, &ra_window_length);
+  } else {
+    uint32_t slot_mod = 10240 * rach_cfg.slots_per_subframe;
+    uint32_t elapsed  = (tti + slot_mod - ra_window_start) % slot_mod;
+    in_window         = elapsed < static_cast<uint32_t>(ra_window_length);
+  }
+  if (in_window) {
     logger.debug("SCHED: Searching RAR-RNTI=0x%x, tti=%d", rar_rnti, tti);
     return true;
   }
@@ -368,13 +378,15 @@ void proc_ra_nr::prach_sent(uint32_t tti, uint32_t s_id, uint32_t t_id, uint32_t
                     preamble_index,
                     rar_rnti,
                     tti);
-    uint32_t rar_window_st = TTI_ADD(tti, 3);
-    // TODO check ra_response window (delayed start)? // last 3 check if needed when we have a delayed start
-    rar_timeout_timer.set(rach_cfg.ra_responseWindow + 3 + 10, [this](uint32_t tid) { timer_expired(tid); });
+    // The legacy 15 kHz path uses a fixed delay. For higher SCS, open the slot-based
+    // window at the next slot and let the PHY monitor the available DL occasions.
+    uint32_t slots_per_sf = rach_cfg.slots_per_subframe;
+    uint32_t delay_slots  = slots_per_sf == 1 ? 3 : 1;
+    uint32_t window_ms    = SRSRAN_CEIL(rach_cfg.ra_responseWindow + delay_slots, slots_per_sf);
+    rar_timeout_timer.set(window_ms + 10, [this](uint32_t tid) { timer_expired(tid); });
     rar_timeout_timer.run();
-    // Wait for RAR reception
     ra_window_length = rach_cfg.ra_responseWindow;
-    ra_window_start  = TTI_ADD(tti, 3);
+    ra_window_start  = (tti + delay_slots) % (10240 * slots_per_sf);
     logger.debug("Calculated ra_window_start=%d, ra_window_length=%d", ra_window_start, ra_window_length);
     state = WAITING_FOR_RESPONSE_RECEPTION;
   });

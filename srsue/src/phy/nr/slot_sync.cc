@@ -24,7 +24,7 @@
 namespace srsue {
 namespace nr {
 
-slot_sync::slot_sync(srslog::basic_logger& logger_) : logger(logger_), sfn_sync_buff(1) {}
+slot_sync::slot_sync(srslog::basic_logger& logger_) : logger(logger_) {}
 
 slot_sync::~slot_sync()
 {
@@ -119,18 +119,18 @@ int slot_sync::recv_callback(srsran::rf_buffer_t& data, srsran_timestamp_t* rx_t
   return data.get_nof_samples();
 }
 
-bool slot_sync::run_sfn_sync()
+bool slot_sync::run_sfn_sync(cf_t* buffer)
 {
-  // Run UE SYNC process using the temporal SFN process buffer
-  srsran_ue_sync_nr_outcome_t outcome = {};
-  if (srsran_ue_sync_nr_zerocopy(&ue_sync_nr, sfn_sync_buff.to_cf_t(), &outcome) < SRSRAN_SUCCESS) {
+  cf_t*                      samples[] = {buffer};
+  srsran_ue_sync_nr_outcome_t outcome   = {};
+  if (srsran_ue_sync_nr_zerocopy(&ue_sync_nr, samples, &outcome) < SRSRAN_SUCCESS) {
     logger.error("SYNC: error in zerocopy");
     return false;
   }
 
-  // If in sync, update slot index
+  // If in sync, update the index of the next subframe
   if (outcome.in_sync) {
-    slot_cfg.idx = outcome.sfn * SRSRAN_NSLOTS_PER_FRAME_NR(srsran_subcarrier_spacing_15kHz) + outcome.sf_idx;
+    sf_idx = outcome.sfn * SRSRAN_NOF_SF_X_FRAME + outcome.sf_idx;
   }
 
   // Return true if the PHY in-sync
@@ -146,9 +146,9 @@ bool slot_sync::run_camping(srsran::rf_buffer_t& buffer, srsran::rf_timestamp_t&
     return false;
   }
 
-  // If in sync, update slot index
+  // If in sync, update the index of the next subframe
   if (outcome.in_sync) {
-    slot_cfg.idx = outcome.sfn * SRSRAN_NSLOTS_PER_FRAME_NR(srsran_subcarrier_spacing_15kHz) + outcome.sf_idx;
+    sf_idx = outcome.sfn * SRSRAN_NOF_SF_X_FRAME + outcome.sf_idx;
   }
 
   // Set RF timestamp
@@ -188,8 +188,8 @@ void slot_sync::run_stack_tti()
     }
 
     // Run stack
-    logger.debug("run_stack_tti: calling stack tti=%d, tti_jump=%d", slot_cfg.idx, tti_jump);
-    stack->run_tti(slot_cfg.idx, tti_jump);
+    logger.debug("run_stack_tti: calling stack tti=%d, tti_jump=%d", sf_idx, tti_jump);
+    stack->run_tti(sf_idx, tti_jump);
     logger.debug("run_stack_tti: stack called");
   }
 
@@ -197,9 +197,9 @@ void slot_sync::run_stack_tti()
   srsran_timestamp_copy(&stack_tti_ts, &stack_tti_ts_new);
 }
 
-srsran_slot_cfg_t slot_sync::get_slot_cfg()
+uint32_t slot_sync::get_subframe_idx() const
 {
-  return slot_cfg;
+  return sf_idx;
 }
 
 } // namespace nr

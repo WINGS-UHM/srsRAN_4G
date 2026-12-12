@@ -105,9 +105,12 @@ private:
 
   std::atomic<bool>            running   = {false};
   cf_t*                        rx_buffer = nullptr;
-  double                       srate_hz  = 0; ///< Sampling rate in Hz
-  uint32_t                     slot_sz   = 0; ///< Subframe size (1-ms)
-  uint32_t                     tti       = 0;
+  double                       srate_hz     = 0; ///< Sampling rate in Hz
+  uint32_t                     sf_sz        = 0; ///< Subframe size (1 ms)
+  uint32_t                     slots_per_sf = 1;
+  std::atomic<srsran_subcarrier_spacing_t> scs = {srsran_subcarrier_spacing_15kHz};
+  std::atomic<uint32_t>        n_ta_offset  = {0};
+  uint32_t                     tti          = 0;
   srsran::tti_semaphore<void*> tti_semaphore;
   srsran::rf_timestamp_t       last_rx_time;
   std::atomic<bool>            is_pending_tx_end      = {false};

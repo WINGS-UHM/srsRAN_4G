@@ -94,3 +94,6 @@ target_link_libraries(nr_sa_cell_search_test
         rrc_nr_asn1
         ${CMAKE_THREAD_LIBS_INIT}
         ${Boost_LIBRARIES})
+add_executable(nr_sa_uplink_timing_test nr_sa_uplink_timing_test.cc)
+target_link_libraries(nr_sa_uplink_timing_test srsran_common srsran_phy)
+add_nr_test(nr_sa_uplink_timing_test nr_sa_uplink_timing_test)

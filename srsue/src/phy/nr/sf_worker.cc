@@ -98,20 +98,22 @@ void sf_worker::work_imp()
   if (prach_ptr != nullptr) {
     // PRACH is available, set buffer, transmit and return
     tx_buffer.set(phy_state.args.rf_channel_offset, prach_ptr);
-    tx_buffer.set_nof_samples(sf_len);
+    tx_buffer.set_nof_samples(prach_len);
 
     // Transmit NR PRACH
     common.worker_end(context, true, tx_buffer);
 
     // Reset PRACH pointer
     prach_ptr = nullptr;
+    prach_len = 0;
 
     return;
   }
 
-  // Perform UL processing
+  // Preserve the legacy 15 kHz continuous sample stream. For 30 kHz TDD, transmit only generated waveforms.
+  bool tx_enable = scs == srsran_subcarrier_spacing_15kHz;
   for (auto& w : cc_workers) {
-    w.get()->work_ul();
+    w->work_ul(tx_enable);
   }
 
   // Set Tx buffers
@@ -121,7 +123,7 @@ void sf_worker::work_imp()
   tx_buffer.set_nof_samples(sf_len);
 
   // Always call worker_end before returning
-  common.worker_end(context, true, tx_buffer);
+  common.worker_end(context, tx_enable, tx_buffer);
 
   // Tell the plotting thread to draw the plots
 #ifdef ENABLE_GUI
@@ -155,6 +157,14 @@ void sf_worker::set_prach(cf_t* prach_ptr_, float prach_power_)
 {
   prach_ptr   = prach_ptr_;
   prach_power = prach_power_;
+  prach_len   = sf_len;
+}
+
+void sf_worker::set_short_prach(const cf_t* samples, uint32_t nof_samples)
+{
+  prach_ptr = cc_workers[0]->get_tx_buffer(0);
+  prach_len = nof_samples;
+  srsran_vec_cf_copy(prach_ptr, samples, nof_samples);
 }
 
 } // namespace nr

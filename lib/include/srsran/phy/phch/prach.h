@@ -46,6 +46,7 @@
 
 // Short PRACH ZC sequence sequence length
 #define SRSRAN_PRACH_N_ZC_SHORT 139
+#define SRSRAN_PRACH_NR_FR1_TDD_B4_INDEX 159
 
 /** Generation and detection of RACH signals for uplink.
  *  Currently only supports preamble formats 0-3.
@@ -217,6 +218,19 @@ SRSRAN_API int srsran_prach_init(srsran_prach_t* p, uint32_t max_N_ifft_ul);
 SRSRAN_API int srsran_prach_set_cfg(srsran_prach_t* p, srsran_prach_cfg_t* cfg, uint32_t nof_prb);
 
 SRSRAN_API int srsran_prach_gen(srsran_prach_t* p, uint32_t seq_index, uint32_t freq_offset, cf_t* signal);
+
+/// Check the slot-start occasion for FR1 unpaired PRACH configuration 159.
+SRSRAN_API bool srsran_prach_nr_b4_is_occasion(const srsran_duplex_config_nr_t* duplex,
+                                              srsran_subcarrier_spacing_t     scs,
+                                              uint32_t                        slot_idx);
+
+/// Generate format B4 for equal PRACH and carrier SCS, starting at symbol zero of the given slot.
+SRSRAN_API int srsran_prach_nr_b4_gen(const srsran_carrier_nr_t* carrier,
+                                     const srsran_prach_cfg_t*  cfg,
+                                     uint32_t                   slot_idx,
+                                     uint32_t                   preamble_idx,
+                                     cf_t*                      signal,
+                                     uint32_t                   signal_len);
 
 SRSRAN_API int srsran_prach_detect(srsran_prach_t* p,
                                    uint32_t        freq_offset,

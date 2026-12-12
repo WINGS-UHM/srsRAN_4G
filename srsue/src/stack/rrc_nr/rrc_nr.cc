@@ -116,6 +116,7 @@ int rrc_nr::init(phy_interface_rrc_nr*       phy_,
     phy_cfg.ssb.periodicity_ms       = 10;
     phy_cfg.ssb.position_in_burst[0] = true;
     phy_cfg.ssb.scs                  = args.ssb_scs;
+    phy_cfg.ssb.pattern              = bands.get_ssb_pattern(bands.get_band_from_dl_arfcn(args.dl_nr_arfcn), args.ssb_scs);
   }
 
   running               = true;
@@ -456,10 +457,11 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
               t310.duration(),
               t311.duration());
 
-  // Apply RACH and timeAlginmentTimer configuration
+  // Apply RACH and time alignment timer configuration
   mac_cfg_nr_t mac_cfg = {};
   make_mac_rach_cfg(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.rach_cfg_common.setup(), &mac_cfg.rach_cfg);
-  mac_cfg.time_alignment_timer = sib1.serving_cell_cfg_common.ul_cfg_common.time_align_timer_common.to_number();
+  mac_cfg.rach_cfg.slots_per_subframe = SRSRAN_NSLOTS_PER_SF_NR(phy_cfg.carrier.scs);
+  mac_cfg.time_alignment_timer      = sib1.serving_cell_cfg_common.ul_cfg_common.time_align_timer_common.to_number();
 
   mac->set_config(mac_cfg.rach_cfg);
 
@@ -473,6 +475,7 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
   }
 
   // Apply PUSCH Config Common
+  phy_cfg.pusch.scs_cfg = phy_cfg.carrier.scs;
   if (not fill_phy_pusch_cfg_common(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.pusch_cfg_common.setup(),
                                     &phy_cfg.pusch)) {
     logger.warning("Could not set PUSCH config.");
@@ -482,13 +485,50 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
   fill_phy_pucch_cfg_common(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.pucch_cfg_common.setup(),
                             &phy_cfg.pucch.common);
 
-  // Apply RACH Config Common
-  if (not make_phy_rach_cfg(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.rach_cfg_common.setup(),
-                            sib1.serving_cell_cfg_common.tdd_ul_dl_cfg_common_present ? SRSRAN_DUPLEX_MODE_TDD
-                                                                                      : SRSRAN_DUPLEX_MODE_FDD,
-                            &phy_cfg.prach)) {
-    logger.warning("Could not set phy rach config.");
+  // Apply the broadcast TDD pattern before configuring PRACH.
+  const auto& serving_cell = sib1.serving_cell_cfg_common;
+  if (serving_cell.tdd_ul_dl_cfg_common_present &&
+      !make_phy_tdd_cfg(serving_cell.tdd_ul_dl_cfg_common, &phy_cfg.duplex)) {
+    logger.warning("Could not set PHY TDD configuration");
     return;
+  }
+
+  const auto& rach_cfg = serving_cell.ul_cfg_common.init_ul_bwp.rach_cfg_common.setup();
+  phy_cfg.prach_nr_b4   = false;
+  if (phy_cfg.carrier.scs == srsran_subcarrier_spacing_15kHz) {
+    if (!make_phy_rach_cfg(rach_cfg, phy_cfg.duplex.mode, &phy_cfg.prach)) {
+      logger.warning("Could not set PHY RACH configuration");
+      return;
+    }
+  } else {
+    const auto& generic = rach_cfg.rach_cfg_generic;
+    const auto& ul_bwp  = serving_cell.ul_cfg_common.init_ul_bwp.generic_params;
+    uint32_t    scs_hz  = SRSRAN_SUBC_SPACING_NR(phy_cfg.carrier.scs);
+    if (!serving_cell.tdd_ul_dl_cfg_common_present ||
+        1000U * serving_cell.tdd_ul_dl_cfg_common.ref_subcarrier_spacing.to_number() != scs_hz ||
+        phy_cfg.duplex.mode != SRSRAN_DUPLEX_MODE_TDD ||
+        generic.prach_cfg_idx != SRSRAN_PRACH_NR_FR1_TDD_B4_INDEX ||
+        rach_cfg.prach_root_seq_idx.type() != rach_cfg_common_s::prach_root_seq_idx_c_::types_opts::l139 ||
+        rach_cfg.restricted_set_cfg != rach_cfg_common_s::restricted_set_cfg_opts::unrestricted_set ||
+        !rach_cfg.msg1_subcarrier_spacing_present ||
+        1000U * rach_cfg.msg1_subcarrier_spacing.to_number() != scs_hz ||
+        1000U * ul_bwp.subcarrier_spacing.to_number() != scs_hz ||
+        ul_bwp.location_and_bw % 275 != 0) {
+      logger.warning("Unsupported short PRACH configuration for the selected cell");
+      if (cell_selector.is_busy()) {
+        cell_selector.trigger(false);
+      }
+      return;
+    }
+
+    phy_cfg.prach                 = {};
+    phy_cfg.prach.is_nr           = true;
+    phy_cfg.prach.config_idx      = generic.prach_cfg_idx;
+    phy_cfg.prach.root_seq_idx     = rach_cfg.prach_root_seq_idx.l139();
+    phy_cfg.prach.zero_corr_zone   = generic.zero_correlation_zone_cfg;
+    phy_cfg.prach.freq_offset      = generic.msg1_freq_start;
+    phy_cfg.prach.num_ra_preambles = rach_cfg.total_nof_ra_preambs_present ? rach_cfg.total_nof_ra_preambs : 64;
+    phy_cfg.prach_nr_b4            = true;
   }
 
   // Apply PDCCH Config Common
@@ -497,6 +537,9 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
 
   // Apply Carrier Config
   fill_phy_carrier_cfg(sib1.serving_cell_cfg_common, &phy_cfg.carrier);
+  if (phy_cfg.prach_nr_b4) {
+    phy_cfg.carrier.ul_center_frequency_hz = phy_cfg.carrier.dl_center_frequency_hz;
+  }
 
   // Apply SSB Config
   fill_phy_ssb_cfg(sib1.serving_cell_cfg_common, &phy_cfg.ssb);
@@ -527,8 +570,10 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
     return;
   }
 
-  // Notify cell selector of successful SIB1 reception
-  cell_selector.trigger(true);
+  // Keep the initial-access procedure waiting until the short PRACH configuration is applied.
+  if (!phy_cfg.prach_nr_b4) {
+    cell_selector.trigger(true);
+  }
 }
 
 void rrc_nr::write_pdu_pcch(srsran::unique_byte_buffer_t pdu) {}
@@ -2360,6 +2405,9 @@ void rrc_nr::set_phy_config_complete(bool status)
       break;
     case PHY_CFG_STATE_SA_SIB_CFG:
       logger.info("PHY configuration with SIB parameters completed.");
+      if (phy_cfg.prach_nr_b4 && cell_selector.is_busy()) {
+        cell_selector.trigger(status);
+      }
       break;
     case PHY_CFG_STATE_SA_FULL_CFG:
       logger.info("PHY configuration completed.");

@@ -56,6 +56,7 @@ struct phy_cfg_nr_t {
   srsran_carrier_nr_t       carrier  = {};
   ssb_cfg_t                 ssb      = {};
   uint32_t                  t_offset = 0; ///< n-TimingAdvanceOffset
+  bool                      prach_nr_b4 = false;
 
   phy_cfg_nr_t() {}
 

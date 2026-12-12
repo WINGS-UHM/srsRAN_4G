@@ -93,18 +93,34 @@ sf_worker* worker_pool::wait_worker(uint32_t tti)
   logger.set_context(tti);
   sf_worker* worker = (sf_worker*)pool.wait_worker(tti);
 
-  uint32_t pci = 0;
+  if (worker == nullptr) {
+    return nullptr;
+  }
+
+  uint32_t pci             = 0;
+  bool     prach_supported = false;
   {
     std::lock_guard<std::mutex> lock(cfg_mutex);
-    pci = cfg.carrier.pci;
+    pci             = cfg.carrier.pci;
+    prach_supported = cfg.carrier.scs == srsran_subcarrier_spacing_15kHz;
     if (pending_cfgs[worker->get_id()]) {
       pending_cfgs[worker->get_id()] = false;
       worker->set_cfg(cfg);
     }
+
+    if (cfg.prach_nr_b4 && !short_prach.empty()) {
+      uint32_t frame_slots  = SRSRAN_NSLOTS_PER_FRAME_NR(cfg.carrier.scs);
+      uint32_t tx_slot     = slot_add(cfg.carrier.scs, tti, tx_delay_slots(cfg.carrier.scs));
+      if (srsran_prach_nr_b4_is_occasion(&cfg.duplex, cfg.carrier.scs, tx_slot)) {
+        worker->set_short_prach(short_prach.data(), short_prach.size());
+        short_prach.clear();
+        phy_state.stack->prach_sent(tx_slot, 0, tx_slot % frame_slots, 0, 0);
+      }
+    }
   }
 
   // Generate PRACH if ready
-  if (prach_buffer->is_ready_to_send(tti, pci)) {
+  if (prach_supported && prach_buffer->is_ready_to_send(tti, pci)) {
     prach_ptr = prach_buffer->generate(phy_state.get_ul_cfo() / 15000, &prach_nof_sf, &prach_target_power);
 
     // Scale signal to maximum
@@ -160,6 +176,26 @@ void worker_pool::send_prach(const uint32_t prach_occasion,
                              const float    preamble_received_target_power,
                              const float    ta_base_sec)
 {
+  std::lock_guard<std::mutex> lock(cfg_mutex);
+  if (cfg.prach_nr_b4) {
+    uint32_t slots_per_sf = SRSRAN_NSLOTS_PER_SF_NR(cfg.carrier.scs);
+    uint32_t slot_samples = SRSRAN_SF_LEN_PRB_NR(cfg.carrier.nof_prb);
+    short_prach.resize(slot_samples);
+    int length = srsran_prach_nr_b4_gen(
+        &cfg.carrier, &cfg.prach, slots_per_sf - 1, preamble_index, short_prach.data(), short_prach.size());
+    if (length < 0) {
+      logger.error("Could not generate NR short PRACH for preamble %d", preamble_index);
+      short_prach.clear();
+      return;
+    }
+    short_prach.resize(length);
+    return;
+  }
+
+  if (cfg.carrier.scs != srsran_subcarrier_spacing_15kHz) {
+    logger.error("NR short PRACH configuration is unavailable");
+    return;
+  }
   prach_buffer->prepare_to_send(preamble_index);
 }
 
@@ -220,6 +256,12 @@ bool worker_pool::set_config(const srsran::phy_cfg_nr_t& new_cfg)
       b = carrier_equal;
     }
 
+    // Drop a queued preamble when its cell or PRACH configuration changes.
+    if (!carrier_equal || !new_cfg.prach_nr_b4 || cfg.prach.root_seq_idx != new_cfg.prach.root_seq_idx ||
+        cfg.prach.freq_offset != new_cfg.prach.freq_offset || cfg.prach.zero_corr_zone != new_cfg.prach.zero_corr_zone) {
+      short_prach.clear();
+    }
+
     // Update configuration
     cfg = new_cfg;
   }
@@ -257,6 +299,11 @@ bool worker_pool::set_config(const srsran::phy_cfg_nr_t& new_cfg)
   info.dl_earfcn      = dl_arfcn;
   phy_state.set_info_metrics(info);
 
+  // The LTE PRACH generator is only usable with the 15 kHz NR path.
+  if (new_cfg.carrier.scs != srsran_subcarrier_spacing_15kHz) {
+    return true;
+  }
+
   // Best effort to convert NR carrier into LTE cell
   srsran_cell_t cell = {};
   int           ret  = srsran_carrier_to_cell(&new_cfg.carrier, &cell);
@@ -292,6 +339,10 @@ bool worker_pool::has_valid_sr_resource(uint32_t sr_id)
 
 void worker_pool::clear_pending_grants()
 {
+  {
+    std::lock_guard<std::mutex> lock(cfg_mutex);
+    short_prach.clear();
+  }
   phy_state.clear_pending_grants();
 }
 

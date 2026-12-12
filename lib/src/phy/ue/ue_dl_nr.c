@@ -166,17 +166,23 @@ int srsran_ue_dl_nr_set_carrier(srsran_ue_dl_nr_t* q, const srsran_carrier_nr_t*
     return SRSRAN_ERROR;
   }
 
-  if (carrier->nof_prb != q->carrier.nof_prb) {
+  if (carrier->nof_prb != q->carrier.nof_prb || carrier->scs != q->carrier.scs ||
+      carrier->dl_center_frequency_hz != q->carrier.dl_center_frequency_hz) {
     for (uint32_t i = 0; i < q->nof_rx_antennas; i++) {
       srsran_ofdm_cfg_t cfg     = {};
       cfg.nof_prb               = carrier->nof_prb;
       cfg.symbol_sz             = srsran_min_symbol_sz_rb(carrier->nof_prb);
       cfg.cp                    = SRSRAN_CP_NORM;
+      cfg.nr_30khz              = carrier->scs == srsran_subcarrier_spacing_30kHz;
+      cfg.in_buffer             = q->fft[i].cfg.in_buffer;
+      cfg.out_buffer            = q->sf_symbols[i];
       cfg.keep_dc               = true;
       cfg.rx_window_offset      = UE_DL_NR_FFT_WINDOW_OFFSET;
       cfg.phase_compensation_hz = carrier->dl_center_frequency_hz;
 
-      srsran_ofdm_rx_init_cfg(&q->fft[i], &cfg);
+      if (srsran_ofdm_rx_init_cfg(&q->fft[i], &cfg) < SRSRAN_SUCCESS) {
+        return SRSRAN_ERROR;
+      }
     }
   }
 

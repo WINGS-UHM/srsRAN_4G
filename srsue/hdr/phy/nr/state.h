@@ -25,6 +25,7 @@
 #include "../phy_metrics.h"
 #include "srsran/adt/circular_array.h"
 #include "srsran/common/common.h"
+#include "srsran/common/tti_sempahore.h"
 #include "srsran/interfaces/ue_nr_interfaces.h"
 #include "srsran/srsran.h"
 #include <array>
@@ -33,6 +34,17 @@
 
 namespace srsue {
 namespace nr {
+
+inline uint32_t tx_delay_slots(srsran_subcarrier_spacing_t scs)
+{
+  // A 30 kHz slot is 0.5 ms. Leave time for K2=4 scheduling with subframe-sized RF receives.
+  return scs == srsran_subcarrier_spacing_30kHz ? 3 : FDD_HARQ_DELAY_DL_MS;
+}
+
+inline uint32_t slot_add(srsran_subcarrier_spacing_t scs, uint32_t slot, uint32_t delay)
+{
+  return (slot + delay) % (1024 * SRSRAN_NSLOTS_PER_FRAME_NR(scs));
+}
 
 class state
 {
@@ -125,7 +137,7 @@ public:
     }
 
     // Calculate Transmit TTI
-    uint32_t tti_tx = TTI_ADD(slot_rx.idx, pusch_cfg.grant.k);
+    uint32_t tti_tx = slot_add(cfg.carrier.scs, slot_rx.idx, pusch_cfg.grant.k);
 
     // Scope mutex to protect read/write the list
     std::lock_guard<std::mutex> lock(pending_ul_grant_mutex);
@@ -194,7 +206,7 @@ public:
     }
 
     // Calculate Receive TTI
-    uint32_t tti_rx = TTI_ADD(slot.idx, pdsch_cfg.grant.k);
+    uint32_t tti_rx = slot_add(cfg.carrier.scs, slot.idx, pdsch_cfg.grant.k);
 
     // Scope mutex to protect read/write the list
     std::lock_guard<std::mutex> lock(pending_dl_grant_mutex);
@@ -247,10 +259,13 @@ public:
    * @param tti_rx The TTI in which the PDSCH transmission was received
    * @param dci_dl The DL DCI message to store
    */
-  void set_pending_ack(const uint32_t& tti_rx, const srsran_harq_ack_resource_t& ack_resource, const bool& crc_ok)
+  void set_pending_ack(srsran_subcarrier_spacing_t scs,
+                       uint32_t                    tti_rx,
+                       const srsran_harq_ack_resource_t& ack_resource,
+                       bool                        crc_ok)
   {
     // Calculate Receive TTI
-    uint32_t tti_tx = TTI_ADD(tti_rx, ack_resource.k1);
+    uint32_t tti_tx = slot_add(scs, tti_rx, ack_resource.k1);
 
     // Prepare ACK information
     srsran_harq_ack_m_t ack_m = {};
@@ -349,7 +364,7 @@ public:
 
       // Check if the SR resource ID is pending
       if (args.fixed_sr.count(sr_id) > 0 ||
-          stack->sr_opportunity(tti, sr_id, false, pending_ul_grant[TTI_TX(tti)].enable)) {
+          stack->sr_opportunity(tti, sr_id, false, pending_ul_grant[slot_add(cfg.carrier.scs, tti, tx_delay_slots(cfg.carrier.scs))].enable)) {
         // Count it as present
         sr_count_positive++;
       }

@@ -140,6 +140,7 @@ struct rach_cfg_nr_t {
   uint32_t powerRampingStep;
   uint32_t ra_responseWindow;
   uint32_t ra_ContentionResolutionTimer;
+  uint32_t slots_per_subframe; ///< Convert RAR slots to milliseconds for MAC timers.
   uint32_t nof_preambles;
 
   rach_cfg_nr_t() { reset(); }
@@ -150,6 +151,7 @@ struct rach_cfg_nr_t {
     powerRampingStep            = 0;
     preambleTransMax            = 0;
     ra_responseWindow           = 0;
+    slots_per_subframe          = 1;
     nof_preambles               = 0;
   }
 };

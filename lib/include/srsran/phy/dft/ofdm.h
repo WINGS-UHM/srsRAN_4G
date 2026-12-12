@@ -61,6 +61,7 @@ typedef struct SRSRAN_API {
   uint32_t         symbol_sz;        ///< Symbol size, forces a given symbol size for the number of PRB
   bool             keep_dc;          ///< If true, it does not remove the DC
   double           phase_compensation_hz; ///< Carrier frequency in Hz for phase compensation, set to 0 to disable
+  bool             nr_30khz;             ///< NR 30 kHz normal cyclic prefix
   srsran_cfr_cfg_t cfr_tx_cfg;            ///< Tx CFR configuration
 } srsran_ofdm_cfg_t;
 

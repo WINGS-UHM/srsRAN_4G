@@ -42,7 +42,7 @@ public:
   uint32_t get_buffer_len();
 
   bool work_dl();
-  bool work_ul();
+  bool work_ul(bool& tx_enable);
 
   int read_pdsch_d(cf_t* pdsch_d);
 

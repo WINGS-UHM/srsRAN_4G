@@ -618,6 +618,44 @@ static const coreset_zero_entry_t coreset_zero_30_15[16] = {
     {},
 };
 
+// TS 38.213 Table 13-4, for bands with minimum channel bandwidth of 5 or 10 MHz.
+static const coreset_zero_entry_t coreset_zero_30_30[16] = {
+    {1, 24, 2, 0},
+    {1, 24, 2, 1},
+    {1, 24, 2, 2},
+    {1, 24, 2, 3},
+    {1, 24, 2, 4},
+    {1, 24, 3, 0},
+    {1, 24, 3, 1},
+    {1, 24, 3, 2},
+    {1, 24, 3, 3},
+    {1, 24, 3, 4},
+    {1, 48, 1, 12},
+    {1, 48, 1, 14},
+    {1, 48, 1, 16},
+    {1, 48, 2, 12},
+    {1, 48, 2, 14},
+    {1, 48, 2, 16},
+};
+
+static const coreset_zero_entry_t*
+coreset_zero_get_entry(uint32_t idx, srsran_subcarrier_spacing_t ssb_scs, srsran_subcarrier_spacing_t pdcch_scs)
+{
+  if (ssb_scs == srsran_subcarrier_spacing_15kHz && pdcch_scs == srsran_subcarrier_spacing_15kHz) {
+    return &coreset_zero_15_15[idx];
+  }
+  if (ssb_scs == srsran_subcarrier_spacing_15kHz && pdcch_scs == srsran_subcarrier_spacing_30kHz) {
+    return &coreset_zero_15_30[idx];
+  }
+  if (ssb_scs == srsran_subcarrier_spacing_30kHz && pdcch_scs == srsran_subcarrier_spacing_15kHz) {
+    return &coreset_zero_30_15[idx];
+  }
+  if (ssb_scs == srsran_subcarrier_spacing_30kHz && pdcch_scs == srsran_subcarrier_spacing_30kHz) {
+    return &coreset_zero_30_30[idx];
+  }
+  return NULL;
+}
+
 int srsran_coreset_to_str(srsran_coreset_t* coreset, char* str, uint32_t str_len)
 {
   if (coreset == NULL || str == NULL || str_len == 0) {
@@ -669,30 +707,7 @@ int srsran_coreset_zero(uint32_t                    n_cell_id,
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  // Default entry to NULL
-  const coreset_zero_entry_t* entry = NULL;
-
-  // Table 13-1: Set of resource blocks and slot symbols of CORESET for Type0-PDCCH search space set
-  // when {SS/PBCH block, PDCCH} SCS is {15, 15} kHz for frequency bands with minimum channel
-  // bandwidth 5 MHz or 10 MHz
-  if (ssb_scs == srsran_subcarrier_spacing_15kHz && pdcch_scs == srsran_subcarrier_spacing_15kHz) {
-    entry = &coreset_zero_15_15[idx];
-  }
-  // Table 13-2: Set of resource blocks and slot symbols of CORESET for Type0-PDCCH search space set
-  // when {SS/PBCH block, PDCCH} SCS is {15, 30} kHz for frequency bands with minimum channel
-  // bandwidth 5 MHz or 10 MHz
-  if (ssb_scs == srsran_subcarrier_spacing_15kHz && pdcch_scs == srsran_subcarrier_spacing_30kHz) {
-    entry = &coreset_zero_15_30[idx];
-  }
-
-  // Table 13-3: Set of resource blocks and slot symbols of CORESET for Type0-PDCCH search space set
-  // when {SS/PBCH block, PDCCH} SCS is {30, 15} kHz for frequency bands with minimum channel
-  // bandwidth 5 MHz or 10 MHz
-  if (ssb_scs == srsran_subcarrier_spacing_30kHz && pdcch_scs == srsran_subcarrier_spacing_15kHz) {
-    entry = &coreset_zero_30_15[idx];
-  }
-
-  // Check a valid entry has been selected
+  const coreset_zero_entry_t* entry = coreset_zero_get_entry(idx, ssb_scs, pdcch_scs);
   if (entry == NULL) {
     ERROR("Unhandled case ssb_scs=%s, pdcch_scs=%s",
           srsran_subcarrier_spacing_to_str(ssb_scs),
@@ -750,30 +765,7 @@ int srsran_coreset0_ssb_offset(uint32_t idx, srsran_subcarrier_spacing_t ssb_scs
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
-  // Default entry to NULL
-  const coreset_zero_entry_t* entry = NULL;
-
-  // Table 13-1: Set of resource blocks and slot symbols of CORESET for Type0-PDCCH search space set
-  // when {SS/PBCH block, PDCCH} SCS is {15, 15} kHz for frequency bands with minimum channel
-  // bandwidth 5 MHz or 10 MHz
-  if (ssb_scs == srsran_subcarrier_spacing_15kHz && pdcch_scs == srsran_subcarrier_spacing_15kHz) {
-    entry = &coreset_zero_15_15[idx];
-  }
-  // Table 13-2: Set of resource blocks and slot symbols of CORESET for Type0-PDCCH search space set
-  // when {SS/PBCH block, PDCCH} SCS is {15, 30} kHz for frequency bands with minimum channel
-  // bandwidth 5 MHz or 10 MHz
-  if (ssb_scs == srsran_subcarrier_spacing_15kHz && pdcch_scs == srsran_subcarrier_spacing_30kHz) {
-    entry = &coreset_zero_15_30[idx];
-  }
-
-  // Table 13-3: Set of resource blocks and slot symbols of CORESET for Type0-PDCCH search space set
-  // when {SS/PBCH block, PDCCH} SCS is {30, 15} kHz for frequency bands with minimum channel
-  // bandwidth 5 MHz or 10 MHz
-  if (ssb_scs == srsran_subcarrier_spacing_30kHz && pdcch_scs == srsran_subcarrier_spacing_15kHz) {
-    entry = &coreset_zero_30_15[idx];
-  }
-
-  // Check a valid entry has been selected
+  const coreset_zero_entry_t* entry = coreset_zero_get_entry(idx, ssb_scs, pdcch_scs);
   if (entry == NULL) {
     ERROR("Unhandled case ssb_scs=%s, pdcch_scs=%s",
           srsran_subcarrier_spacing_to_str(ssb_scs),

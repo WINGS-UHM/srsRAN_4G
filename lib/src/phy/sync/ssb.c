@@ -1587,9 +1587,7 @@ uint32_t srsran_ssb_candidate_sf_offset(const srsran_ssb_t* q, uint32_t ssb_idx)
   uint32_t nof_symbols_subframe = SRSRAN_NSYMB_PER_SLOT_NR * SRSRAN_NSLOTS_PER_SF_NR(q->cfg.scs);
   uint32_t l                    = q->l_first[ssb_idx] % nof_symbols_subframe;
 
-  uint32_t cp_sz_0 = (16U * q->symbol_sz) / 2048U;
-
-  return cp_sz_0 + l * (q->symbol_sz + q->cp_sz);
+  return (uint32_t)round(srsran_symbol_offset_s(l, q->cfg.scs) * q->cfg.srate_hz);
 }
 
 uint32_t srsran_ssb_cfg_to_str(const srsran_ssb_cfg_t* cfg, char* str, uint32_t str_len)

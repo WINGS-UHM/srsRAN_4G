@@ -57,10 +57,12 @@ public:
     for (unsigned i = 0, e = cc_workers.size(); i != e; ++i) {
       update_cfg(i, new_cfg);
     }
+    scs    = new_cfg.carrier.scs;
     sf_len = SRSRAN_SF_LEN_PRB_NR(new_cfg.carrier.nof_prb);
   }
 
   void set_prach(cf_t* prach_ptr, float prach_power);
+  void set_short_prach(const cf_t* samples, uint32_t nof_samples);
 
 private:
   /* Inherited from thread_pool::worker. Function called every subframe to run the DL/UL processing */
@@ -77,8 +79,10 @@ private:
   srsran::rf_timestamp_t                         tx_time     = {};
   cf_t*                                          prach_ptr   = nullptr;
   float                                          prach_power = 0;
+  uint32_t                                       prach_len   = 0;
   srsran::phy_common_interface::worker_context_t context     = {};
   uint32_t                                       sf_len      = 0;
+  srsran_subcarrier_spacing_t                    scs         = srsran_subcarrier_spacing_15kHz;
 };
 
 } // namespace nr

@@ -35,6 +35,25 @@
 /* Uncomment next line for avoiding Guru DFT call */
 //#define AVOID_GURU
 
+static uint32_t ofdm_cp_len(const srsran_ofdm_t* q, uint32_t symbol)
+{
+  uint32_t symbol_sz = q->cfg.symbol_sz;
+  if (q->cfg.nr_30khz) {
+    // TS 38.211 section 5.3.1: at 30 kHz only the first symbol in each slot has a longer prefix.
+    return SRSRAN_CP_LEN(symbol_sz, SRSRAN_CP_NORM_LEN + (symbol == 0 ? 32 : 0));
+  }
+  return SRSRAN_CP_ISNORM(q->cfg.cp) ? SRSRAN_CP_LEN_NORM(symbol % q->nof_symbols, symbol_sz)
+                                    : SRSRAN_CP_LEN_EXT(symbol_sz);
+}
+
+static uint32_t ofdm_half_slot_offset(const srsran_ofdm_t* q, uint32_t half_slot)
+{
+  if (q->cfg.nr_30khz && half_slot != 0) {
+    return q->nof_symbols * (q->cfg.symbol_sz + ofdm_cp_len(q, 1)) + ofdm_cp_len(q, 0) - ofdm_cp_len(q, 1);
+  }
+  return half_slot * q->slot_sz;
+}
+
 static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft_dir_t dir)
 {
   // If the symbol size is not given, calculate in function of the number of resource blocks
@@ -57,6 +76,10 @@ static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft
     q->cfg.cp        = cfg->cp;
     q->cfg.nof_prb   = cfg->nof_prb;
     q->cfg.symbol_sz = cfg->symbol_sz;
+    q->cfg.nr_30khz  = cfg->nr_30khz;
+    if (cfg->out_buffer != NULL) {
+      q->cfg.out_buffer = cfg->out_buffer;
+    }
   } else {
     // Otherwise copy all parameters
     q->cfg = *cfg;
@@ -144,7 +167,6 @@ static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft
   uint32_t nof_prb = q->cfg.nof_prb;
   cf_t* in_buffer = q->cfg.in_buffer;
   cf_t* out_buffer = q->cfg.out_buffer;
-  int cp1 = SRSRAN_CP_ISNORM(cp) ? SRSRAN_CP_LEN_NORM(0, symbol_sz) : SRSRAN_CP_LEN_EXT(symbol_sz);
   int cp2 = SRSRAN_CP_ISNORM(cp) ? SRSRAN_CP_LEN_NORM(1, symbol_sz) : SRSRAN_CP_LEN_EXT(symbol_sz);
 
   // Slides DFT window a fraction of cyclic prefix, it does not apply for the inverse-DFT
@@ -173,12 +195,14 @@ static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft
       srsran_dft_plan_free(&q->fft_plan_sf[slot]);
     }
 
+    uint32_t sample_offset = ofdm_half_slot_offset(q, slot) + ofdm_cp_len(q, slot * q->nof_symbols);
+
     // Create Tx/Rx plans
     if (dir == SRSRAN_DFT_FORWARD) {
       if (srsran_dft_plan_guru_c(&q->fft_plan_sf[slot],
                                  symbol_sz,
                                  dir,
-                                 in_buffer + cp1 + q->slot_sz * slot - q->window_offset_n,
+                                 in_buffer + sample_offset - q->window_offset_n,
                                  q->tmp,
                                  1,
                                  1,
@@ -193,7 +217,7 @@ static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft
                                  symbol_sz,
                                  dir,
                                  q->tmp,
-                                 out_buffer + cp1 + q->slot_sz * slot,
+                                 out_buffer + sample_offset,
                                  1,
                                  1,
                                  SRSRAN_CP_NSYMB(cp),
@@ -229,7 +253,8 @@ static int ofdm_init_mbsfn_(srsran_ofdm_t* q, srsran_ofdm_cfg_t* cfg, srsran_dft
   srsran_dft_plan_set_norm(&q->fft_plan, q->cfg.normalize);
   srsran_dft_plan_set_dc(&q->fft_plan, (!cfg->keep_dc) && (!isnormal(q->cfg.freq_shift_f)));
 
-  // set phase compensation
+  // Recalculate phase compensation after reconfiguration, including changes to the FFT size.
+  q->cfg.phase_compensation_hz = 0.0;
   if (srsran_ofdm_set_phase_compensation(q, cfg->phase_compensation_hz) < SRSRAN_SUCCESS) {
     ERROR("Error setting phase compensation");
     return SRSRAN_ERROR;
@@ -376,7 +401,7 @@ int srsran_ofdm_set_phase_compensation(srsran_ofdm_t* q, double center_freq_hz)
 
   // Extract modulation required parameters
   uint32_t symbol_sz = q->cfg.symbol_sz;
-  double   scs       = 15e3; //< Assume 15kHz subcarrier spacing
+  double   scs       = q->cfg.nr_30khz ? 30e3 : 15e3;
   double   srate_hz  = symbol_sz * scs;
 
   // Assert parameters
@@ -387,8 +412,7 @@ int srsran_ofdm_set_phase_compensation(srsran_ofdm_t* q, double center_freq_hz)
   // Otherwise calculate the phase
   uint32_t count = 0;
   for (uint32_t l = 0; l < q->nof_symbols * SRSRAN_NOF_SLOTS_PER_SF; l++) {
-    uint32_t cp_len =
-        SRSRAN_CP_ISNORM(q->cfg.cp) ? SRSRAN_CP_LEN_NORM(l % q->nof_symbols, symbol_sz) : SRSRAN_CP_LEN_EXT(symbol_sz);
+    uint32_t cp_len = ofdm_cp_len(q, l);
 
     // Advance CP
     count += cp_len;
@@ -585,14 +609,13 @@ void srsran_ofdm_rx_sf_ng(srsran_ofdm_t* q, cf_t* input, cf_t* output)
 static void ofdm_tx_slot(srsran_ofdm_t* q, int slot_in_sf)
 {
   uint32_t    symbol_sz = q->cfg.symbol_sz;
-  srsran_cp_t cp        = q->cfg.cp;
 
   cf_t* input  = q->cfg.in_buffer + slot_in_sf * q->nof_re * q->nof_symbols;
-  cf_t* output = q->cfg.out_buffer + slot_in_sf * q->slot_sz;
+  cf_t* output = q->cfg.out_buffer + ofdm_half_slot_offset(q, slot_in_sf);
 
 #ifdef AVOID_GURU
   for (int i = 0; i < q->nof_symbols; i++) {
-    int cp_len = SRSRAN_CP_ISNORM(cp) ? SRSRAN_CP_LEN_NORM(i, symbol_sz) : SRSRAN_CP_LEN_EXT(symbol_sz);
+    int cp_len = ofdm_cp_len(q, slot_in_sf * q->nof_symbols + i);
     memcpy(&q->tmp[q->nof_guards], input, q->nof_re * sizeof(cf_t));
     srsran_dft_run_c(&q->fft_plan, q->tmp, &output[cp_len]);
     input += q->nof_re;
@@ -620,7 +643,7 @@ static void ofdm_tx_slot(srsran_ofdm_t* q, int slot_in_sf)
   srsran_dft_run_guru_c(&q->fft_plan_sf[slot_in_sf]);
 
   for (int i = 0; i < nof_symbols; i++) {
-    int cp_len = SRSRAN_CP_ISNORM(cp) ? SRSRAN_CP_LEN_NORM(i, symbol_sz) : SRSRAN_CP_LEN_EXT(symbol_sz);
+    int cp_len = ofdm_cp_len(q, slot_in_sf * q->nof_symbols + i);
 
     if (isnormal(q->cfg.phase_compensation_hz)) {
       // Get phase compensation
