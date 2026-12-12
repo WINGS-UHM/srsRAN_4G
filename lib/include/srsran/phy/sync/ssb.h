@@ -80,6 +80,7 @@ typedef struct SRSRAN_API {
   uint32_t corr_sz;       ///< Correlation size
   uint32_t corr_window;   ///< Correlation window length
   uint32_t ssb_sz;        ///< SSB size in samples at the configured sampling rate
+  float    half_bin_hz;   ///< Residual offset for mixed 15 kHz carrier and 30 kHz SSB grids.
   int32_t  f_offset;      ///< SSB integer frequency offset (multiple of SCS) between DC and the SSB center
   uint32_t cp_sz;         ///< CP length for the given symbol size
 

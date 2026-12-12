@@ -42,6 +42,21 @@ add_test(srsue_version srsue --version)
 add_test(srsue_help srsue --help)
 endif(NOT SRSGUI_FOUND)
 
+# Invalid n78 grids must be rejected by the argument parser before opening a radio.
+function(add_n78_invalid_config_test name)
+  add_test(${name} srsue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq
+           --rat.eutra.nof_carriers=0 --rat.nr.nof_carriers=1 --rat.nr.bands=78 ${ARGN})
+  set_tests_properties(${name} PROPERTIES WILL_FAIL TRUE TIMEOUT 10 LABELS "srsue;nr")
+endfunction()
+add_n78_invalid_config_test(ue_n78_invalid_common_scs --rat.nr.dl_nr_arfcn=636666 --rat.nr.scs=60)
+add_n78_invalid_config_test(ue_n78_invalid_ssb_scs --rat.nr.dl_nr_arfcn=636666 --rat.nr.ssb_scs=15)
+add_n78_invalid_config_test(ue_n78_invalid_channel --rat.nr.dl_nr_arfcn=368500 --rat.nr.channel_bandwidth_mhz=20)
+add_n78_invalid_config_test(ue_n78_invalid_ssb --rat.nr.dl_nr_arfcn=636666 --rat.nr.ssb_nr_arfcn=630000)
+add_n78_invalid_config_test(ue_n78_invalid_rate --rat.nr.dl_nr_arfcn=636666 --rat.nr.channel_bandwidth_mhz=20 --rf.srate=15.36e6)
+add_n78_invalid_config_test(ue_n78_invalid_width --rat.nr.dl_nr_arfcn=636666 --rat.nr.channel_bandwidth_mhz=5)
+add_n78_invalid_config_test(ue_n78_invalid_prbs --rat.nr.dl_nr_arfcn=636666 --rat.nr.channel_bandwidth_mhz=20 --rat.nr.nof_prb=24)
+add_n78_invalid_config_test(ue_n78_invalid_max_prbs --rat.nr.dl_nr_arfcn=636666 --rat.nr.channel_bandwidth_mhz=100 --rat.nr.max_nof_prb=52)
+
 # Checks that ue.conf.example is valid and it does not leak memory if RF fails
 if (ZEROMQ_FOUND)
   add_test(ue_rf_failure srsue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq)

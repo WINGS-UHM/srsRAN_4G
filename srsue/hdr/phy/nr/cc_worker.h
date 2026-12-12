@@ -16,7 +16,7 @@ public:
   cc_worker(uint32_t cc_idx, srslog::basic_logger& log, state& phy_state_, const srsran::phy_cfg_nr_t& cfg);
   ~cc_worker();
 
-  void update_cfg(const srsran::phy_cfg_nr_t& new_config);
+  bool update_cfg(const srsran::phy_cfg_nr_t& new_config);
   void set_tti(uint32_t tti);
 
   cf_t*    get_rx_buffer(uint32_t antenna_idx);
@@ -24,7 +24,7 @@ public:
   uint32_t get_buffer_len();
 
   bool work_dl();
-  bool work_ul();
+  bool work_ul(bool& tx_enable);
 
   int read_pdsch_d(cf_t* pdsch_d);
 

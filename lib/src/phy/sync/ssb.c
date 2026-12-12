@@ -312,6 +312,9 @@ static void ssb_modulate_symbol(srsran_ssb_t* q, cf_t ssb_grid[SRSRAN_SSB_NOF_RE
 
   // Convert to time domain
   srsran_dft_run_guru_c(&q->ifft);
+  if (q->half_bin_hz != 0.0f) {
+    srsran_vec_apply_cfo(q->tmp_time, q->half_bin_hz / q->cfg.srate_hz, q->tmp_time, q->symbol_sz);
+  }
 
   // Normalise output
   float norm = sqrtf((float)q->symbol_sz);
@@ -330,12 +333,6 @@ static int ssb_setup_corr(srsran_ssb_t* q)
   // Compute new correlation size
   uint32_t corr_sz = SSB_CORR_SZ(q->symbol_sz);
 
-  // Skip if the symbol size is unchanged
-  if (q->corr_sz == corr_sz) {
-    return SRSRAN_SUCCESS;
-  }
-  q->corr_sz = corr_sz;
-
   // Select correlation window, return error if the correlation window is smaller than a symbol
   if (corr_sz < 2 * q->symbol_sz) {
     ERROR("Correlation size (%d) is not sufficient (min. %d)", corr_sz, q->symbol_sz * 2);
@@ -343,20 +340,25 @@ static int ssb_setup_corr(srsran_ssb_t* q)
   }
   q->corr_window = corr_sz - q->symbol_sz;
 
-  // Free correlation
-  srsran_dft_plan_free(&q->fft_corr);
-  srsran_dft_plan_free(&q->ifft_corr);
+  // The FFT plans depend only on the correlation size. The PSS sequences also depend on the tuned SSB offset.
+  if (q->corr_sz != corr_sz) {
+    // Free correlation
+    srsran_dft_plan_free(&q->fft_corr);
+    srsran_dft_plan_free(&q->ifft_corr);
 
-  // Prepare correlation FFT
-  if (srsran_dft_plan_guru_c(&q->fft_corr, (int)corr_sz, SRSRAN_DFT_FORWARD, q->tmp_time, q->tmp_freq, 1, 1, 1, 1, 1) <
-      SRSRAN_SUCCESS) {
-    ERROR("Error planning correlation DFT");
-    return SRSRAN_ERROR;
-  }
-  if (srsran_dft_plan_guru_c(
-          &q->ifft_corr, (int)corr_sz, SRSRAN_DFT_BACKWARD, q->tmp_corr, q->tmp_time, 1, 1, 1, 1, 1) < SRSRAN_SUCCESS) {
-    ERROR("Error planning correlation DFT");
-    return SRSRAN_ERROR;
+    // Prepare correlation FFT
+    if (srsran_dft_plan_guru_c(
+            &q->fft_corr, (int)corr_sz, SRSRAN_DFT_FORWARD, q->tmp_time, q->tmp_freq, 1, 1, 1, 1, 1) < SRSRAN_SUCCESS) {
+      ERROR("Error planning correlation DFT");
+      return SRSRAN_ERROR;
+    }
+    if (srsran_dft_plan_guru_c(
+            &q->ifft_corr, (int)corr_sz, SRSRAN_DFT_BACKWARD, q->tmp_corr, q->tmp_time, 1, 1, 1, 1, 1) <
+        SRSRAN_SUCCESS) {
+      ERROR("Error planning correlation DFT");
+      return SRSRAN_ERROR;
+    }
+    q->corr_sz = corr_sz;
   }
 
   // Zero the time domain signal last samples
@@ -420,7 +422,7 @@ int srsran_ssb_set_cfg(srsran_ssb_t* q, const srsran_ssb_cfg_t* cfg)
   // Calculate SSB symbol size and integer frequency offset
   double   freq_offset_hz = cfg->ssb_freq_hz - cfg->center_freq_hz;
   uint32_t symbol_sz      = (uint32_t)round(cfg->srate_hz / q->scs_hz);
-  q->f_offset             = (int32_t)round(freq_offset_hz / q->scs_hz);
+  int32_t  f_offset       = (int32_t)round(freq_offset_hz / q->scs_hz);
 
   // Calculate cyclic prefix
   q->cp_sz = (144U * symbol_sz) / 2048U;
@@ -432,9 +434,17 @@ int srsran_ssb_set_cfg(srsran_ssb_t* q, const srsran_ssb_cfg_t* cfg)
     return SRSRAN_ERROR;
   }
 
-  // Calculate SSB offset error and check
-  double ssb_offset_error_Hz = ((double)q->f_offset * q->scs_hz) - freq_offset_hz;
-  if (fabs(ssb_offset_error_Hz) > SSB_FREQ_OFFSET_MAX_ERROR_HZ) {
+  // Reject out-of-band SSBs before using the signed offset to address FFT bins.
+  if (2 * fabs(freq_offset_hz) + SRSRAN_SSB_BW_SUBC * q->scs_hz > cfg->srate_hz + SSB_FREQ_OFFSET_MAX_ERROR_HZ) {
+    ERROR("SSB outside the sampled bandwidth");
+    return SRSRAN_ERROR;
+  }
+
+  // Case C on a 15 kHz channel raster may place the SSB halfway between two 30 kHz FFT bins.
+  double residual_hz = freq_offset_hz - f_offset * q->scs_hz;
+  bool   half_bin    = cfg->pattern == SRSRAN_SSB_PATTERN_C && cfg->scs == srsran_subcarrier_spacing_30kHz &&
+                  fabs(fabs(residual_hz) - 15000.0) <= SSB_FREQ_OFFSET_MAX_ERROR_HZ;
+  if (!half_bin && fabs(residual_hz) > SSB_FREQ_OFFSET_MAX_ERROR_HZ) {
     ERROR("SSB Offset (%.1f kHz) error exceeds maximum allowed", freq_offset_hz / 1e3);
     return SRSRAN_ERROR;
   }
@@ -471,6 +481,11 @@ int srsran_ssb_set_cfg(srsran_ssb_t* q, const srsran_ssb_cfg_t* cfg)
     }
   }
 
+  float shift_hz   = half_bin ? copysignf(15000.0f, residual_hz) : 0.0f;
+  bool  update_pss = q->symbol_sz != symbol_sz || q->f_offset != f_offset || q->half_bin_hz != shift_hz;
+  q->f_offset      = f_offset;
+  q->half_bin_hz   = shift_hz;
+
   // Finally, copy configuration
   q->cfg       = *cfg;
   q->symbol_sz = symbol_sz;
@@ -478,7 +493,7 @@ int srsran_ssb_set_cfg(srsran_ssb_t* q, const srsran_ssb_cfg_t* cfg)
   q->ssb_sz    = SRSRAN_SSB_DURATION_NSYMB * (q->symbol_sz + q->cp_sz);
 
   // Initialise correlation
-  if (ssb_setup_corr(q) < SRSRAN_SUCCESS) {
+  if (update_pss && ssb_setup_corr(q) < SRSRAN_SUCCESS) {
     ERROR("Error initialising correlation");
     return SRSRAN_ERROR;
   }
@@ -588,6 +603,9 @@ srsran_ssb_put_grid(srsran_ssb_t* q, uint32_t N_id, const srsran_pbch_msg_nr_t* 
   uint32_t l_first = q->l_first[msg->ssb_idx];
 
   // Frequency offset fom the bottom of the grid
+  if (q->half_bin_hz != 0.0f || 2 * llabs(q->f_offset) + SRSRAN_SSB_BW_SUBC > grid_bw_sc) {
+    return SRSRAN_ERROR_INVALID_INPUTS;
+  }
   uint32_t f_offset = grid_bw_sc / 2 + q->f_offset - SRSRAN_SSB_BW_SUBC / 2;
 
   // Put SSB grid in the actual resource grid
@@ -639,8 +657,13 @@ int srsran_ssb_add(srsran_ssb_t* q, uint32_t N_id, const srsran_pbch_msg_nr_t* m
     srsran_vec_sc_prod_ccc(q->tmp_time, phase_compensation, q->tmp_time, q->symbol_sz);
     t_offset += (int)(q->symbol_sz + q->cp_sz);
 
-    // Add cyclic prefix to input;
-    srsran_vec_sum_ccc(in_ptr, &q->tmp_time[q->symbol_sz - q->cp_sz], out_ptr, q->cp_sz);
+    // A half-bin shift changes the phase by pi between the prefix and the tail of the useful symbol.
+    const cf_t* prefix = &q->tmp_time[q->symbol_sz - q->cp_sz];
+    if (q->half_bin_hz != 0.0f) {
+      srsran_vec_sub_ccc(in_ptr, prefix, out_ptr, q->cp_sz);
+    } else {
+      srsran_vec_sum_ccc(in_ptr, prefix, out_ptr, q->cp_sz);
+    }
     in_ptr += q->cp_sz;
     out_ptr += q->cp_sz;
 
@@ -665,8 +688,9 @@ static int ssb_demodulate(srsran_ssb_t* q,
     in_ptr += SRSRAN_FLOOR(q->cp_sz, 2);
 
     // Copy FFT window in temporal time domain buffer
-    if (isnormal(coarse_cfo_hz)) {
-      srsran_vec_apply_cfo(in_ptr, (float)(-coarse_cfo_hz / q->cfg.srate_hz), q->tmp_time, q->symbol_sz);
+    float shift_hz = coarse_cfo_hz + q->half_bin_hz;
+    if (isnormal(shift_hz)) {
+      srsran_vec_apply_cfo(in_ptr, (float)(-shift_hz / q->cfg.srate_hz), q->tmp_time, q->symbol_sz);
     } else {
       srsran_vec_cf_copy(q->tmp_time, in_ptr, q->symbol_sz);
     }
@@ -1192,6 +1216,9 @@ int srsran_ssb_decode_grid(srsran_ssb_t*         q,
   uint32_t l_first = q->l_first[ssb_idx];
 
   // Frequency offset fom the bottom of the grid
+  if (q->half_bin_hz != 0.0f || 2 * llabs(q->f_offset) + SRSRAN_SSB_BW_SUBC > grid_bw_sc) {
+    return SRSRAN_ERROR_INVALID_INPUTS;
+  }
   uint32_t f_offset = grid_bw_sc / 2 + q->f_offset - SRSRAN_SSB_BW_SUBC / 2;
 
   // Get SSB grid from resource grid
@@ -1569,9 +1596,7 @@ uint32_t srsran_ssb_candidate_sf_offset(const srsran_ssb_t* q, uint32_t ssb_idx)
   uint32_t nof_symbols_subframe = SRSRAN_NSYMB_PER_SLOT_NR * SRSRAN_NSLOTS_PER_SF_NR(q->cfg.scs);
   uint32_t l                    = q->l_first[ssb_idx] % nof_symbols_subframe;
 
-  uint32_t cp_sz_0 = (16U * q->symbol_sz) / 2048U;
-
-  return cp_sz_0 + l * (q->symbol_sz + q->cp_sz);
+  return (uint32_t)round(srsran_symbol_offset_s(l, q->cfg.scs) * q->cfg.srate_hz);
 }
 
 uint32_t srsran_ssb_cfg_to_str(const srsran_ssb_cfg_t* cfg, char* str, uint32_t str_len)

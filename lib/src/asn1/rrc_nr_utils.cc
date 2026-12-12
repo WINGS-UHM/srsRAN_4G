@@ -8,6 +8,7 @@
 #include "srsran/config.h"
 #include "srsran/interfaces/pdcp_interface_types.h"
 #include "srsran/interfaces/rlc_interface_types.h"
+#include "srsran/phy/phch/ra.h"
 #include <algorithm>
 
 namespace srsran {
@@ -398,7 +399,7 @@ bool make_phy_rach_cfg(const rach_cfg_common_s& asn1_type,
   // As the current PRACH is based on LTE, the freq-offset shall be subtracted 1 for aligning with NR bandwidth
   // For example. A 52 PRB cell with an freq_offset of 1 will match a LTE 50 PRB cell with freq_offset of 0
   prach_cfg->freq_offset = (uint32_t)asn1_type.rach_cfg_generic.msg1_freq_start;
-  if (prach_cfg->freq_offset == 0) {
+  if (duplex_mode != SRSRAN_DUPLEX_MODE_TDD && prach_cfg->freq_offset == 0) {
     asn1::log_error("PRACH freq offset must be at least one");
     return false;
   }
@@ -408,7 +409,11 @@ bool make_phy_rach_cfg(const rach_cfg_common_s& asn1_type,
       prach_cfg->root_seq_idx = (uint32_t)asn1_type.prach_root_seq_idx.l839();
       break;
     case rach_cfg_common_s::prach_root_seq_idx_c_::types_opts::l139:
+      if (duplex_mode != SRSRAN_DUPLEX_MODE_TDD) {
+        return false;
+      }
       prach_cfg->root_seq_idx = (uint32_t)asn1_type.prach_root_seq_idx.l139();
+      break;
     default:
       asn1::log_error("Not-implemented option for prach_root_seq_idx type %s",
                       asn1_type.prach_root_seq_idx.type().to_string());
@@ -452,138 +457,91 @@ bool fill_rach_cfg_common(const srsran_prach_cfg_t& prach_cfg, asn1::rrc_nr::rac
   return true;
 }
 
-bool make_phy_tdd_cfg(const tdd_ul_dl_cfg_common_s& tdd_ul_dl_cfg_common,
-                      srsran_duplex_config_nr_t*    in_srsran_duplex_config_nr)
+// TS 38.331 TDD-UL-DL-Pattern, in the order of dl-UL-TransmissionPeriodicity.
+static constexpr uint32_t tdd_periods_us[] = {500, 625, 1000, 1250, 2000, 2500, 5000, 10000};
+
+static bool make_tdd_pattern(const tdd_ul_dl_pattern_s& src, uint32_t slots_per_sf, srsran_tdd_pattern_t& dst)
 {
-  srsran_duplex_config_nr_t srsran_duplex_config_nr = {};
-  srsran_duplex_config_nr.mode                      = SRSRAN_DUPLEX_MODE_TDD;
-
-  switch (tdd_ul_dl_cfg_common.pattern1.dl_ul_tx_periodicity) {
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms1:
-      srsran_duplex_config_nr.tdd.pattern1.period_ms = 1;
-      break;
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms2:
-      srsran_duplex_config_nr.tdd.pattern1.period_ms = 2;
-      break;
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms5:
-      srsran_duplex_config_nr.tdd.pattern1.period_ms = 5;
-      break;
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms10:
-      srsran_duplex_config_nr.tdd.pattern1.period_ms = 10;
-      break;
-
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms1p25:
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms0p5:
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms0p625:
-    case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms2p5:
-    default:
-      asn1::log_warning("Invalid option for dl_ul_tx_periodicity_opts %s",
-                        tdd_ul_dl_cfg_common.pattern1.dl_ul_tx_periodicity.to_string());
-      return false;
-  }
-  srsran_duplex_config_nr.tdd.pattern1.nof_dl_slots   = tdd_ul_dl_cfg_common.pattern1.nrof_dl_slots;
-  srsran_duplex_config_nr.tdd.pattern1.nof_dl_symbols = tdd_ul_dl_cfg_common.pattern1.nrof_dl_symbols;
-  srsran_duplex_config_nr.tdd.pattern1.nof_ul_slots   = tdd_ul_dl_cfg_common.pattern1.nrof_ul_slots;
-  srsran_duplex_config_nr.tdd.pattern1.nof_ul_symbols = tdd_ul_dl_cfg_common.pattern1.nrof_ul_symbols;
-
-  if (tdd_ul_dl_cfg_common.pattern2_present) {
-    switch (tdd_ul_dl_cfg_common.pattern2.dl_ul_tx_periodicity) {
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms1:
-        srsran_duplex_config_nr.tdd.pattern2.period_ms = 1;
-        break;
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms2:
-        srsran_duplex_config_nr.tdd.pattern2.period_ms = 2;
-        break;
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms5:
-        srsran_duplex_config_nr.tdd.pattern2.period_ms = 5;
-        break;
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms10:
-        srsran_duplex_config_nr.tdd.pattern2.period_ms = 10;
-        break;
-
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms1p25:
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms0p5:
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms0p625:
-      case tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms2p5:
-      default:
-        asn1::log_warning("Invalid option for pattern2 dl_ul_tx_periodicity_opts %s",
-                          tdd_ul_dl_cfg_common.pattern2.dl_ul_tx_periodicity.to_string());
-        return false;
-    }
-
-    srsran_duplex_config_nr.tdd.pattern2.nof_dl_slots   = tdd_ul_dl_cfg_common.pattern2.nrof_dl_slots;
-    srsran_duplex_config_nr.tdd.pattern2.nof_dl_symbols = tdd_ul_dl_cfg_common.pattern2.nrof_dl_symbols;
-    srsran_duplex_config_nr.tdd.pattern2.nof_ul_slots   = tdd_ul_dl_cfg_common.pattern2.nrof_ul_slots;
-    srsran_duplex_config_nr.tdd.pattern2.nof_ul_symbols = tdd_ul_dl_cfg_common.pattern2.nrof_ul_symbols;
+  if (src.dl_ul_tx_periodicity.value >= tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::nulltype) {
+    return false;
   }
 
-  // Copy and return struct
-  *in_srsran_duplex_config_nr = srsran_duplex_config_nr;
+  uint32_t us    = src.dl_ul_tx_periodicity_v1530_present ? 1000U * src.dl_ul_tx_periodicity_v1530.to_number()
+                                                          : tdd_periods_us[src.dl_ul_tx_periodicity.value];
+  uint32_t slots = us * slots_per_sf / 1000U;
+  uint32_t symbols =
+      (src.nrof_dl_slots + src.nrof_ul_slots) * SRSRAN_NSYMB_PER_SLOT_NR + src.nrof_dl_symbols + src.nrof_ul_symbols;
+  if (slots == 0 || (us * slots_per_sf) % 1000U != 0 || symbols > slots * SRSRAN_NSYMB_PER_SLOT_NR) {
+    asn1::log_warning("Invalid TDD period or slot allocation (%u us, %u symbols)", us, symbols);
+    return false;
+  }
 
+  dst.period_ms      = us % 1000U == 0 ? us / 1000U : 0;
+  dst.period_us      = us % 1000U == 0 ? 0 : us;
+  dst.nof_dl_slots   = src.nrof_dl_slots;
+  dst.nof_dl_symbols = src.nrof_dl_symbols;
+  dst.nof_ul_slots   = src.nrof_ul_slots;
+  dst.nof_ul_symbols = src.nrof_ul_symbols;
   return true;
 }
 
-bool make_phy_tdd_cfg(const srsran_duplex_config_nr_t&      srsran_duplex_config_nr,
-                      srsran_subcarrier_spacing_t           scs,
-                      asn1::rrc_nr::tdd_ul_dl_cfg_common_s* tdd_ul_dl_cfg_common)
+bool make_phy_tdd_cfg(const tdd_ul_dl_cfg_common_s& src, srsran_duplex_config_nr_t* dst)
 {
-  if (srsran_duplex_config_nr.mode == SRSRAN_DUPLEX_MODE_FDD) {
-    return true;
+  if (dst == nullptr || src.ref_subcarrier_spacing.value > subcarrier_spacing_opts::khz240) {
+    return false;
   }
-  tdd_ul_dl_cfg_common->ref_subcarrier_spacing.value = (asn1::rrc_nr::subcarrier_spacing_e::options)scs;
-
-  switch (srsran_duplex_config_nr.tdd.pattern1.period_ms) {
-    case 1:
-      tdd_ul_dl_cfg_common->pattern1.dl_ul_tx_periodicity = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms1;
-      break;
-    case 2:
-      tdd_ul_dl_cfg_common->pattern1.dl_ul_tx_periodicity = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms2;
-      break;
-    case 5:
-      tdd_ul_dl_cfg_common->pattern1.dl_ul_tx_periodicity = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms5;
-      break;
-    case 10:
-      tdd_ul_dl_cfg_common->pattern1.dl_ul_tx_periodicity = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms10;
-      break;
-    default:
-      asn1::log_warning("Invalid option for dl_ul_tx_periodicity_opts %d",
-                        srsran_duplex_config_nr.tdd.pattern1.period_ms);
-      return false;
+  srsran_duplex_config_nr_t duplex = {};
+  duplex.mode                      = SRSRAN_DUPLEX_MODE_TDD;
+  duplex.tdd.reference_scs_hz      = src.ref_subcarrier_spacing.to_number() * 1000U;
+  uint32_t slots_per_sf            = duplex.tdd.reference_scs_hz / 15000U;
+  if (!make_tdd_pattern(src.pattern1, slots_per_sf, duplex.tdd.pattern1) ||
+      (src.pattern2_present && !make_tdd_pattern(src.pattern2, slots_per_sf, duplex.tdd.pattern2))) {
+    return false;
   }
-  tdd_ul_dl_cfg_common->pattern1.nrof_dl_slots   = srsran_duplex_config_nr.tdd.pattern1.nof_dl_slots;
-  tdd_ul_dl_cfg_common->pattern1.nrof_dl_symbols = srsran_duplex_config_nr.tdd.pattern1.nof_dl_symbols;
-  tdd_ul_dl_cfg_common->pattern1.nrof_ul_slots   = srsran_duplex_config_nr.tdd.pattern1.nof_ul_slots;
-  tdd_ul_dl_cfg_common->pattern1.nrof_ul_symbols = srsran_duplex_config_nr.tdd.pattern1.nof_ul_symbols;
-
-  if (srsran_duplex_config_nr.tdd.pattern2.period_ms == 0) {
-    return true;
-  }
-
-  tdd_ul_dl_cfg_common->pattern2_present = true;
-  switch (srsran_duplex_config_nr.tdd.pattern2.period_ms) {
-    case 1:
-      tdd_ul_dl_cfg_common->pattern2.dl_ul_tx_periodicity.value = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms1;
-      break;
-    case 2:
-      tdd_ul_dl_cfg_common->pattern2.dl_ul_tx_periodicity.value = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms2;
-      break;
-    case 5:
-      tdd_ul_dl_cfg_common->pattern2.dl_ul_tx_periodicity.value = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms5;
-      break;
-    case 10:
-      tdd_ul_dl_cfg_common->pattern2.dl_ul_tx_periodicity.value = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms10;
-      break;
-    default:
-      asn1::log_warning("Invalid option for pattern2 dl_ul_tx_periodicity_opts %d",
-                        srsran_duplex_config_nr.tdd.pattern2.period_ms);
-      return false;
-  }
-  tdd_ul_dl_cfg_common->pattern2.nrof_dl_slots   = srsran_duplex_config_nr.tdd.pattern2.nof_dl_slots;
-  tdd_ul_dl_cfg_common->pattern2.nrof_dl_symbols = srsran_duplex_config_nr.tdd.pattern2.nof_dl_symbols;
-  tdd_ul_dl_cfg_common->pattern2.nrof_ul_slots   = srsran_duplex_config_nr.tdd.pattern2.nof_ul_slots;
-  tdd_ul_dl_cfg_common->pattern2.nrof_ul_symbols = srsran_duplex_config_nr.tdd.pattern2.nof_ul_symbols;
-
+  *dst = duplex;
   return true;
+}
+
+static bool make_tdd_pattern(const srsran_tdd_pattern_t& src, tdd_ul_dl_pattern_s& dst)
+{
+  uint32_t us = src.period_us ? src.period_us : src.period_ms * 1000U;
+  dst         = {};
+  if (us == 3000 || us == 4000) {
+    dst.ext                                = true;
+    dst.dl_ul_tx_periodicity               = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms1;
+    dst.dl_ul_tx_periodicity_v1530_present = true;
+    dst.dl_ul_tx_periodicity_v1530         = us == 3000 ? tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_v1530_opts::ms3
+                                                        : tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_v1530_opts::ms4;
+  } else {
+    auto it = std::find(std::begin(tdd_periods_us), std::end(tdd_periods_us), us);
+    if (it == std::end(tdd_periods_us)) {
+      asn1::log_warning("Invalid TDD period %u us", us);
+      return false;
+    }
+    dst.dl_ul_tx_periodicity =
+        static_cast<tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::options>(it - tdd_periods_us);
+  }
+  dst.nrof_dl_slots   = src.nof_dl_slots;
+  dst.nrof_dl_symbols = src.nof_dl_symbols;
+  dst.nrof_ul_slots   = src.nof_ul_slots;
+  dst.nrof_ul_symbols = src.nof_ul_symbols;
+  return true;
+}
+
+bool make_phy_tdd_cfg(const srsran_duplex_config_nr_t& src,
+                      srsran_subcarrier_spacing_t      scs,
+                      tdd_ul_dl_cfg_common_s*          dst)
+{
+  if (src.mode == SRSRAN_DUPLEX_MODE_FDD) {
+    return true;
+  }
+  if (dst == nullptr) {
+    return false;
+  }
+  dst->ref_subcarrier_spacing.value = static_cast<subcarrier_spacing_opts::options>(scs);
+  dst->pattern2_present             = src.tdd.pattern2.period_ms != 0 || src.tdd.pattern2.period_us != 0;
+  return make_tdd_pattern(src.tdd.pattern1, dst->pattern1) &&
+         (!dst->pattern2_present || make_tdd_pattern(src.tdd.pattern2, dst->pattern2));
 }
 
 bool make_phy_harq_ack_cfg(const phys_cell_group_cfg_s& phys_cell_group_cfg,
@@ -1942,10 +1900,20 @@ bool fill_phy_pdcch_cfg(const asn1::rrc_nr::pdcch_cfg_s& pdcch_cfg, srsran_pdcch
 bool fill_phy_pdcch_cfg_common(const asn1::rrc_nr::pdcch_cfg_common_s& pdcch_cfg, srsran_pdcch_cfg_nr_t* pdcch)
 {
   if (pdcch_cfg.common_ctrl_res_set_present) {
+    if (pdcch_cfg.common_ctrl_res_set.ctrl_res_set_id >= SRSRAN_UE_DL_NR_MAX_NOF_CORESET) {
+      return false;
+    }
     pdcch->coreset_present[pdcch_cfg.common_ctrl_res_set.ctrl_res_set_id] = true;
-    make_phy_coreset_cfg(pdcch_cfg.common_ctrl_res_set, &pdcch->coreset[pdcch_cfg.common_ctrl_res_set.ctrl_res_set_id]);
+    if (!make_phy_coreset_cfg(pdcch_cfg.common_ctrl_res_set,
+                              &pdcch->coreset[pdcch_cfg.common_ctrl_res_set.ctrl_res_set_id])) {
+      return false;
+    }
   }
   for (const search_space_s& ss : pdcch_cfg.common_search_space_list) {
+    if (ss.search_space_id >= SRSRAN_UE_DL_NR_MAX_NOF_SEARCH_SPACE ||
+        ss.ctrl_res_set_id >= SRSRAN_UE_DL_NR_MAX_NOF_CORESET) {
+      return false;
+    }
     pdcch->search_space_present[ss.search_space_id] = true;
     if (not make_phy_search_space_cfg(ss, &pdcch->search_space[ss.search_space_id])) {
       asn1::log_error("Failed to convert SearchSpace Configuration");
@@ -2100,6 +2068,66 @@ bool fill_phy_pusch_cfg_common(const asn1::rrc_nr::pusch_cfg_common_s& pusch_cfg
       return false;
     }
   }
+  return true;
+}
+
+static const scs_specific_carrier_s* find_scs_carrier(const asn1::dyn_array<scs_specific_carrier_s>& carriers,
+                                                      subcarrier_spacing_e                           scs)
+{
+  for (const auto& carrier : carriers) {
+    if (carrier.subcarrier_spacing == scs) {
+      return &carrier;
+    }
+  }
+  return nullptr;
+}
+
+bool make_phy_tdd_bwp(const serving_cell_cfg_common_sib_s& cell,
+                      const bwp_s&                         dl,
+                      const bwp_s&                         ul,
+                      srsran_carrier_nr_t*                 carrier)
+{
+  // The UE processes one shared TDD grid. Extended CP and asymmetric BWPs need a different grid on each link.
+  if (!carrier || !cell.ul_cfg_common_present || dl.cp_present || ul.cp_present ||
+      dl.subcarrier_spacing.value > subcarrier_spacing_opts::khz60 || dl.subcarrier_spacing != ul.subcarrier_spacing ||
+      dl.location_and_bw != ul.location_and_bw ||
+      dl.location_and_bw >= SRSRAN_MAX_PRB_NR * (SRSRAN_MAX_PRB_NR + 1) / 2 || !cell.tdd_ul_dl_cfg_common_present ||
+      cell.tdd_ul_dl_cfg_common.ref_subcarrier_spacing.value > dl.subcarrier_spacing.value) {
+    return false;
+  }
+
+  const auto& dl_carriers = cell.dl_cfg_common.freq_info_dl.scs_specific_carrier_list;
+  const auto& ul_carriers = cell.ul_cfg_common.freq_info_ul.scs_specific_carrier_list;
+  const auto* initial = find_scs_carrier(dl_carriers, cell.dl_cfg_common.init_dl_bwp.generic_params.subcarrier_spacing);
+  const auto* active  = find_scs_carrier(dl_carriers, dl.subcarrier_spacing);
+  const auto* uplink  = find_scs_carrier(ul_carriers, ul.subcarrier_spacing);
+  if (!initial || !active || !uplink || active->offset_to_carrier != uplink->offset_to_carrier) {
+    return false;
+  }
+
+  // TS 38.331 BWP locationAndBandwidth uses a 275-PRB RIV, relative to the SCS-specific carrier.
+  uint32_t start = 0;
+  uint32_t size  = 0;
+  srsran_ra_type2_from_riv(dl.location_and_bw, &size, &start, SRSRAN_MAX_PRB_NR, SRSRAN_MAX_PRB_NR);
+  if (start + size > active->carrier_bw || start + size > uplink->carrier_bw) {
+    return false;
+  }
+
+  // Both grids share Point A. Express the centre displacement in active subcarriers without rounding odd RB counts.
+  int32_t common_khz = initial->subcarrier_spacing.to_number();
+  int32_t active_khz = active->subcarrier_spacing.to_number();
+  int32_t rf_khz     = (2 * initial->offset_to_carrier + initial->carrier_bw) * 6 * common_khz;
+  int32_t bwp_khz    = (2 * (active->offset_to_carrier + start) + size) * 6 * active_khz;
+  if (active_khz == 0 || (2 * (bwp_khz - rf_khz)) % active_khz != 0) {
+    return false;
+  }
+
+  carrier->scs                    = make_subcarrier_spacing(dl.subcarrier_spacing);
+  carrier->nof_prb                = size;
+  carrier->start                  = active->offset_to_carrier + start;
+  carrier->offset_to_carrier      = active->offset_to_carrier;
+  carrier->grid_offset            = static_cast<float>(bwp_khz - rf_khz) / active_khz;
+  carrier->ul_center_frequency_hz = carrier->dl_center_frequency_hz;
   return true;
 }
 

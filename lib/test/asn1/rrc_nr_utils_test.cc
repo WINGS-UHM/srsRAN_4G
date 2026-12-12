@@ -93,6 +93,95 @@ int make_phy_tdd_cfg_test()
   return SRSRAN_SUCCESS;
 }
 
+int test_tdd_numerology()
+{
+  tdd_ul_dl_cfg_common_s cfg        = {};
+  cfg.ref_subcarrier_spacing        = subcarrier_spacing_opts::khz30;
+  cfg.pattern1.dl_ul_tx_periodicity = tdd_ul_dl_pattern_s::dl_ul_tx_periodicity_opts::ms2p5;
+  cfg.pattern1.nrof_dl_slots        = 3;
+  cfg.pattern1.nrof_dl_symbols      = 8;
+  cfg.pattern1.nrof_ul_slots        = 1;
+  cfg.pattern1.nrof_ul_symbols      = 4;
+  cfg.pattern2_present              = true;
+  cfg.pattern2                      = cfg.pattern1;
+  cfg.pattern2.nrof_dl_slots        = 2;
+  cfg.pattern2.nrof_ul_slots        = 2;
+
+  srsran_duplex_config_nr_t duplex = {};
+  TESTASSERT(make_phy_tdd_cfg(cfg, &duplex));
+  TESTASSERT(duplex.tdd.reference_scs_hz == 30000 && duplex.tdd.pattern1.period_us == 2500);
+  // A partial reference slot spans two slots at 60 kHz. Its last four UL symbols become eight.
+  const auto scs = srsran_subcarrier_spacing_60kHz;
+  TESTASSERT(srsran_duplex_nr_is_dl(&duplex, scs, 6) && !srsran_duplex_nr_is_ul(&duplex, scs, 6));
+  TESTASSERT(srsran_duplex_nr_is_dl(&duplex, scs, 7) && srsran_duplex_nr_ul_symbols(&duplex, scs, 7) == 8);
+  TESTASSERT(!srsran_duplex_nr_is_dl(&duplex, scs, 8) && srsran_duplex_nr_ul_symbols(&duplex, scs, 8) == 14);
+  TESTASSERT(srsran_duplex_nr_ul_symbols(&duplex, scs, 15) == 8);
+  TESTASSERT(srsran_duplex_nr_ul_symbols(&duplex, scs, 16) == 14);
+  TESTASSERT(srsran_duplex_nr_is_dl(&duplex, scs, 20));
+  TESTASSERT(srsran_duplex_nr_ul_symbols(&duplex, srsran_subcarrier_spacing_30kHz, 3) == 4);
+  TESTASSERT(srsran_duplex_nr_ul_symbols(&duplex, srsran_subcarrier_spacing_30kHz, 8) == 14);
+  tdd_ul_dl_cfg_common_s decoded = {};
+  TESTASSERT(make_phy_tdd_cfg(duplex, srsran_subcarrier_spacing_30kHz, &decoded));
+  TESTASSERT(decoded.pattern1.dl_ul_tx_periodicity == cfg.pattern1.dl_ul_tx_periodicity);
+  TESTASSERT(decoded.pattern2_present && decoded.pattern2.nrof_ul_slots == 2);
+  cfg.pattern2.nrof_ul_slots = 3;
+  TESTASSERT(!make_phy_tdd_cfg(cfg, &duplex));
+  cfg.pattern2_present       = false;
+  cfg.ref_subcarrier_spacing = subcarrier_spacing_opts::khz15;
+  TESTASSERT(!make_phy_tdd_cfg(cfg, &duplex));
+  return SRSRAN_SUCCESS;
+}
+
+int test_tdd_bwp()
+{
+  serving_cell_cfg_common_sib_s cell               = {};
+  cell.tdd_ul_dl_cfg_common_present                = true;
+  cell.ul_cfg_common_present                       = true;
+  cell.tdd_ul_dl_cfg_common.ref_subcarrier_spacing = subcarrier_spacing_opts::khz30;
+  auto& initial                                    = cell.dl_cfg_common.init_dl_bwp.generic_params;
+  initial.subcarrier_spacing                       = subcarrier_spacing_opts::khz30;
+  initial.location_and_bw                          = 50 * 275;
+  auto& dl                                         = cell.dl_cfg_common.freq_info_dl.scs_specific_carrier_list;
+  auto& ul                                         = cell.ul_cfg_common.freq_info_ul.scs_specific_carrier_list;
+  // The order of the carrier lists need not match between downlink and uplink.
+  dl.resize(2);
+  ul.resize(2);
+  dl[0].subcarrier_spacing       = subcarrier_spacing_opts::khz60;
+  dl[0].carrier_bw               = 24;
+  dl[1].subcarrier_spacing       = subcarrier_spacing_opts::khz30;
+  dl[1].carrier_bw               = 51;
+  ul[0]                          = dl[1];
+  ul[1]                          = dl[0];
+  srsran_carrier_nr_t carrier    = {};
+  carrier.dl_center_frequency_hz = 3549990000.0;
+  TESTASSERT(make_phy_tdd_bwp(cell, initial, initial, &carrier));
+  TESTASSERT(carrier.scs == srsran_subcarrier_spacing_30kHz && carrier.nof_prb == 51 && carrier.grid_offset == 0);
+  bwp_s active              = {};
+  active.subcarrier_spacing = subcarrier_spacing_opts::khz60;
+  active.location_and_bw    = 23 * 275;
+  TESTASSERT(make_phy_tdd_bwp(cell, active, active, &carrier));
+  TESTASSERT(carrier.scs == srsran_subcarrier_spacing_60kHz && carrier.nof_prb == 24 && carrier.grid_offset == -9);
+  TESTASSERT(carrier.ul_center_frequency_hz == carrier.dl_center_frequency_hz);
+  active.location_and_bw = 11 * 275 + 12;
+  TESTASSERT(make_phy_tdd_bwp(cell, active, active, &carrier));
+  TESTASSERT(carrier.nof_prb == 12 && carrier.start == 12 && carrier.grid_offset == 63);
+  TESTASSERT(!make_phy_tdd_bwp(cell, active, initial, &carrier));
+  active.location_and_bw++;
+  TESTASSERT(!make_phy_tdd_bwp(cell, active, active, &carrier));
+  active.location_and_bw--;
+  active.cp_present = true;
+  TESTASSERT(!make_phy_tdd_bwp(cell, active, active, &carrier));
+  active.cp_present = false;
+  ul.resize(1);
+  TESTASSERT(!make_phy_tdd_bwp(cell, active, active, &carrier));
+  // The alternate RIV encoding is used for a 100 MHz carrier.
+  dl[1].carrier_bw = ul[0].carrier_bw = 273;
+  initial.location_and_bw             = 1099;
+  TESTASSERT(make_phy_tdd_bwp(cell, initial, initial, &carrier));
+  TESTASSERT(carrier.nof_prb == 273 && carrier.start == 0 && carrier.grid_offset == 0);
+  return SRSRAN_SUCCESS;
+}
+
 int make_phy_harq_ack_cfg_test()
 {
   // physicalCellGroupConfig
@@ -848,6 +937,8 @@ int main()
   TESTASSERT(test_rlc_config() == SRSRAN_SUCCESS);
   TESTASSERT(test_mac_rach_common_config() == SRSRAN_SUCCESS);
   TESTASSERT(make_phy_tdd_cfg_test() == SRSRAN_SUCCESS);
+  TESTASSERT(test_tdd_numerology() == SRSRAN_SUCCESS);
+  TESTASSERT(test_tdd_bwp() == SRSRAN_SUCCESS);
   TESTASSERT(make_phy_harq_ack_cfg_test() == SRSRAN_SUCCESS);
   TESTASSERT(make_phy_search_space_cfg_test() == SRSRAN_SUCCESS);
   TESTASSERT(make_phy_csi_report_test() == SRSRAN_SUCCESS);

@@ -7,11 +7,11 @@
 
 bool srsran_re_pattern_to_mask(const srsran_re_pattern_list_t* list, uint32_t l, uint32_t k)
 {
-  uint32_t rb_idx = k % SRSRAN_NRE;
-  uint32_t sc_idx = k / SRSRAN_NRE;
+  uint32_t rb_idx = k / SRSRAN_NRE;
+  uint32_t sc_idx = k % SRSRAN_NRE;
 
   // Check pattern list is valid
-  if (list == NULL) {
+  if (list == NULL || l >= SRSRAN_NSYMB_PER_SLOT_NR || rb_idx >= SRSRAN_MAX_PRB_NR) {
     return false;
   }
 
@@ -24,8 +24,9 @@ bool srsran_re_pattern_to_mask(const srsran_re_pattern_list_t* list, uint32_t l,
       continue;
     }
 
-    // Skip pattern if RB index is put of the pattern bounds
-    if (rb_idx < pattern->rb_begin || rb_idx >= pattern->rb_end) {
+    // Skip RBs outside the active range or excluded by the frequency stride.
+    if (rb_idx < pattern->rb_begin || rb_idx >= pattern->rb_end || pattern->rb_stride == 0 ||
+        (rb_idx - pattern->rb_begin) % pattern->rb_stride != 0) {
       continue;
     }
 
@@ -58,7 +59,7 @@ int srsran_re_pattern_to_symbol_mask(const srsran_re_pattern_t* pattern, uint32_
   }
 
   // Make sure RB end is bounded
-  if (pattern->rb_end > SRSRAN_MAX_PRB_NR) {
+  if (pattern->rb_end > SRSRAN_MAX_PRB_NR || pattern->rb_stride == 0) {
     return SRSRAN_ERROR;
   }
 
@@ -105,7 +106,7 @@ int srsran_re_pattern_merge(srsran_re_pattern_list_t* list, const srsran_re_patt
 
   // Count number of symbol mask
   uint32_t lcount = 0;
-  for (uint32_t l = 0; l < SRSRAN_NRE; l++) {
+  for (uint32_t l = 0; l < SRSRAN_NSYMB_PER_SLOT_NR; l++) {
     lcount += p->symbol[l] ? 1 : 0;
   }
 
@@ -180,7 +181,7 @@ int srsran_re_pattern_check_collision(const srsran_re_pattern_list_t* list, cons
 
   // Count number of symbol mask
   uint32_t lcount = 0;
-  for (uint32_t l = 0; l < SRSRAN_NRE; l++) {
+  for (uint32_t l = 0; l < SRSRAN_NSYMB_PER_SLOT_NR; l++) {
     lcount += p->symbol[l] ? 1 : 0;
   }
 
@@ -194,7 +195,7 @@ int srsran_re_pattern_check_collision(const srsran_re_pattern_list_t* list, cons
     const srsran_re_pattern_t* pattern = &list->data[i];
 
     // Skip if RB do not overlap
-    if (pattern->rb_begin > p->rb_end || p->rb_begin > pattern->rb_end) {
+    if (pattern->rb_begin >= p->rb_end || p->rb_begin >= pattern->rb_end) {
       continue;
     }
 

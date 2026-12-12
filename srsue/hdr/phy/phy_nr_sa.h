@@ -26,7 +26,7 @@ public:
   void stop() final;
   void reset_nr() final;
 
-  void start_plot() final ;
+  void start_plot() final;
 
   void radio_overflow() final {}
   void radio_failure() final {}
@@ -68,7 +68,6 @@ private:
   nr::worker_pool workers;
   nr::sync_sa     sync;
 
-  srsran::phy_cfg_nr_t config_nr     = {};
   phy_args_nr_t        args          = {};
   srsran_carrier_nr_t  selected_cell = {};
 

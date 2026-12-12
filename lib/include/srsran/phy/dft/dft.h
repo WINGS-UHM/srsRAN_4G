@@ -53,6 +53,9 @@ SRSRAN_API int srsran_dft_plan(srsran_dft_plan_t* plan, int dft_points, srsran_d
 
 SRSRAN_API int srsran_dft_plan_c(srsran_dft_plan_t* plan, int dft_points, srsran_dft_dir_t dir);
 
+/// Create a one-shot complex transform without benchmarking alternative plans.
+SRSRAN_API int srsran_dft_plan_c_estimate(srsran_dft_plan_t* plan, int dft_points, srsran_dft_dir_t dir);
+
 SRSRAN_API int srsran_dft_plan_guru_c(srsran_dft_plan_t* plan,
                                       int                dft_points,
                                       srsran_dft_dir_t   dir,

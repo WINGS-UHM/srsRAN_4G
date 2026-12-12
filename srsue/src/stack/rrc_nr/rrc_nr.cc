@@ -95,9 +95,10 @@ int rrc_nr::init(phy_interface_rrc_nr*       phy_,
     phy_cfg.duplex.mode                    = bands.get_duplex_mode(bands.get_band_from_dl_arfcn(args.dl_nr_arfcn));
 
     // SSB configuration
-    phy_cfg.ssb.periodicity_ms       = 10;
+    phy_cfg.ssb.periodicity_ms       = phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD ? 20 : 10;
     phy_cfg.ssb.position_in_burst[0] = true;
     phy_cfg.ssb.scs                  = args.ssb_scs;
+    phy_cfg.ssb.pattern = bands.get_ssb_pattern(bands.get_band_from_dl_arfcn(args.dl_nr_arfcn), args.ssb_scs);
   }
 
   running               = true;
@@ -386,6 +387,36 @@ void rrc_nr::set_phy_default_config()
   }
 }
 
+// For a single transmitted SSB, the contention-based preambles start at index zero in the first occasion.
+static uint32_t get_cb_preambles(const rach_cfg_common_s& rach, uint32_t total)
+{
+  if (!rach.ssb_per_rach_occasion_and_cb_preambs_per_ssb_present) {
+    return total;
+  }
+  const auto& cb = rach.ssb_per_rach_occasion_and_cb_preambs_per_ssb;
+  using options  = rach_cfg_common_s::ssb_per_rach_occasion_and_cb_preambs_per_ssb_c_::types_opts;
+  switch (cb.type().value) {
+    case options::one_eighth:
+      return cb.one_eighth().to_number();
+    case options::one_fourth:
+      return cb.one_fourth().to_number();
+    case options::one_half:
+      return cb.one_half().to_number();
+    case options::one:
+      return cb.one().to_number();
+    case options::two:
+      return cb.two().to_number();
+    case options::four:
+      return cb.four();
+    case options::eight:
+      return cb.eight();
+    case options::sixteen:
+      return cb.sixteen();
+    default:
+      return 0;
+  }
+}
+
 void rrc_nr::handle_sib1(const sib1_s& sib1)
 {
   if (meas_cells.serving_cell().has_sib1()) {
@@ -393,6 +424,73 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
     return;
   }
 
+  const auto& serving_cell = sib1.serving_cell_cfg_common;
+  const auto& dl_bwp       = serving_cell.dl_cfg_common.init_dl_bwp;
+  const auto& ul_bwp       = serving_cell.ul_cfg_common.init_ul_bwp;
+  auto        reject_sib1  = [this]() {
+    if (cell_selector.is_busy()) {
+      cell_selector.trigger(false);
+    }
+  };
+  if (!sib1.serving_cell_cfg_common_present || !serving_cell.ul_cfg_common_present || !ul_bwp.rach_cfg_common_present ||
+      !ul_bwp.rach_cfg_common.is_setup() || !dl_bwp.pdcch_cfg_common_present || !dl_bwp.pdcch_cfg_common.is_setup()) {
+    logger.warning("Missing initial access configuration in SIB1");
+    reject_sib1();
+    return;
+  }
+
+  const auto& rach_cfg = ul_bwp.rach_cfg_common.setup();
+  phy_cfg.prach_nr_tdd = serving_cell.tdd_ul_dl_cfg_common_present;
+  if (phy_cfg.prach_nr_tdd) {
+    auto        carrier  = phy_cfg.carrier;
+    const auto* row      = srsran_prach_nr_get_cfg_fr1_unpaired(rach_cfg.rach_cfg_generic.prach_cfg_idx);
+    const bool  is_short = row && row->preamble_format >= SRSRAN_PRACH_NR_A1;
+    const bool  short_root =
+        rach_cfg.prach_root_seq_idx.type() == rach_cfg_common_s::prach_root_seq_idx_c_::types_opts::l139;
+    if (!row || !make_phy_tdd_cfg(serving_cell.tdd_ul_dl_cfg_common, &phy_cfg.duplex) ||
+        !make_phy_tdd_bwp(serving_cell, dl_bwp.generic_params, ul_bwp.generic_params, &carrier) ||
+        carrier.scs != phy_cfg.carrier.scs || is_short != short_root ||
+        rach_cfg.restricted_set_cfg != rach_cfg_common_s::restricted_set_cfg_opts::unrestricted_set ||
+        (is_short && (!rach_cfg.msg1_subcarrier_spacing_present ||
+                      rach_cfg.msg1_subcarrier_spacing != ul_bwp.generic_params.subcarrier_spacing))) {
+      logger.warning("Unsupported initial TDD bandwidth part or PRACH configuration (index %u)",
+                     rach_cfg.rach_cfg_generic.prach_cfg_idx);
+      reject_sib1();
+      return;
+    }
+    // The CORESET obtained from MIB is relative to the RF grid. Subsequent allocations are relative to the BWP.
+    auto     pdcch    = phy_cfg.pdcch;
+    auto&    coreset0 = pdcch.coreset[0];
+    uint32_t start    = carrier.start - carrier.offset_to_carrier;
+    if (coreset0.offset_rb < start || coreset0.offset_rb - start + srsran_coreset_get_bw(&coreset0) > carrier.nof_prb) {
+      logger.warning("CORESET zero falls outside the initial bandwidth part");
+      reject_sib1();
+      return;
+    }
+    coreset0.offset_rb -= start;
+    if (!fill_phy_pdcch_cfg_common(dl_bwp.pdcch_cfg_common.setup(), &pdcch) || !align_tdd_coresets(carrier, pdcch)) {
+      logger.warning("Invalid PDCCH configuration for the initial bandwidth part");
+      reject_sib1();
+      return;
+    }
+    phy_cfg.pdcch   = pdcch;
+    phy_cfg.carrier = carrier;
+  } else {
+    if (phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD || phy_cfg.carrier.scs != srsran_subcarrier_spacing_15kHz) {
+      logger.warning("Missing TDD configuration in SIB1");
+      reject_sib1();
+      return;
+    }
+    fill_phy_carrier_cfg(serving_cell, &phy_cfg.carrier);
+  }
+
+  if (!make_phy_rach_cfg(rach_cfg, phy_cfg.duplex.mode, &phy_cfg.prach)) {
+    logger.warning("Could not set PHY RACH configuration");
+    reject_sib1();
+    return;
+  }
+  bandwidth_parts = {};
+  bwp_res         = {};
   meas_cells.serving_cell().set_sib1(sib1);
 
   logger.info("SIB1 received, CellID=%d", meas_cells.serving_cell().get_cell_id() & 0xfff);
@@ -405,7 +503,6 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
   // - servingCellConfigCommon:
   //    - downlinkConfigCommon.frequencyInfoDL.frequencyBandList
   //    - downlinkConfigCommon.frequencyInfoDL.offsetToPointA
-  //    - downlinkConfigCommon.initialDownlinkBWP.genericParameters
   //    - downlinkConfigCommon.initialDownlinkBWP.pdcch-ConfigCommon.commonSearchSpaceList.searchSpaceSIB1
   //    - downlinkConfigCommon.initialDownlinkBWP.pdcch-ConfigCommon.commonSearchSpaceList.search_space_other_sys_info
   //    - downlinkConfigCommon.initialDownlinkBWP.pdcch-ConfigCommon.commonSearchSpaceList.paging_search_space
@@ -413,7 +510,6 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
   //    - downlinkConfigCommon.pcch-Config
   //    - uplinkConfigCommon.frequencyInfoUL.frequencyBandList
   //    - uplinkConfigCommon.frequencyInfoUL.p_max
-  //    - uplinkConfigCommon.initialUplinkBWP.genericParameters
   //    - uplinkConfigCommon.initialUplinkBWP.rach-ConfigCommon.rach-ConfigGeneric.msg1-FDM
   //    - uplinkConfigCommon.initialUplinkBWP.rach-ConfigCommon.ssb_per_rach_occasion_and_cb_preambs_per_ssb
   //    - uplinkConfigCommon.initialUplinkBWP.rach-ConfigCommon.restricted_set_cfg
@@ -438,47 +534,35 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
               t310.duration(),
               t311.duration());
 
-  // Apply RACH and timeAlginmentTimer configuration
+  // Apply RACH and time alignment timer configuration
   mac_cfg_nr_t mac_cfg = {};
-  make_mac_rach_cfg(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.rach_cfg_common.setup(), &mac_cfg.rach_cfg);
-  mac_cfg.time_alignment_timer = sib1.serving_cell_cfg_common.ul_cfg_common.time_align_timer_common.to_number();
+  make_mac_rach_cfg(rach_cfg, &mac_cfg.rach_cfg);
+  if (phy_cfg.prach_nr_tdd) {
+    mac_cfg.rach_cfg.duplex        = phy_cfg.duplex;
+    uint32_t total                 = phy_cfg.prach.num_ra_preambles;
+    mac_cfg.rach_cfg.nof_preambles = std::min(total, get_cb_preambles(rach_cfg, total));
+  }
+  mac_cfg.rach_cfg.slots_per_subframe = SRSRAN_NSLOTS_PER_SF_NR(phy_cfg.carrier.scs);
+  mac_cfg.time_alignment_timer        = sib1.serving_cell_cfg_common.ul_cfg_common.time_align_timer_common.to_number();
 
   mac->set_config(mac_cfg.rach_cfg);
 
-  // Apply PDSCH Config Common
-  if (sib1.serving_cell_cfg_common.dl_cfg_common.init_dl_bwp.pdsch_cfg_common.setup()
-          .pdsch_time_domain_alloc_list.size() > 0) {
-    if (not fill_phy_pdsch_cfg_common(sib1.serving_cell_cfg_common.dl_cfg_common.init_dl_bwp.pdsch_cfg_common.setup(),
-                                      &phy_cfg.pdsch)) {
-      logger.warning("Could not set PDSCH config.");
-    }
+  // Apply initial bandwidth part control and data channels.
+  phy_cfg.pusch.scs_cfg = phy_cfg.carrier.scs;
+  if (dl_bwp.pdsch_cfg_common_present && dl_bwp.pdsch_cfg_common.is_setup() &&
+      !fill_phy_pdsch_cfg_common(dl_bwp.pdsch_cfg_common.setup(), &phy_cfg.pdsch)) {
+    logger.warning("Could not set PDSCH config.");
   }
-
-  // Apply PUSCH Config Common
-  if (not fill_phy_pusch_cfg_common(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.pusch_cfg_common.setup(),
-                                    &phy_cfg.pusch)) {
+  if (ul_bwp.pusch_cfg_common_present && ul_bwp.pusch_cfg_common.is_setup() &&
+      !fill_phy_pusch_cfg_common(ul_bwp.pusch_cfg_common.setup(), &phy_cfg.pusch)) {
     logger.warning("Could not set PUSCH config.");
   }
-
-  // Apply PUCCH Config Common
-  fill_phy_pucch_cfg_common(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.pucch_cfg_common.setup(),
-                            &phy_cfg.pucch.common);
-
-  // Apply RACH Config Common
-  if (not make_phy_rach_cfg(sib1.serving_cell_cfg_common.ul_cfg_common.init_ul_bwp.rach_cfg_common.setup(),
-                            sib1.serving_cell_cfg_common.tdd_ul_dl_cfg_common_present ? SRSRAN_DUPLEX_MODE_TDD
-                                                                                      : SRSRAN_DUPLEX_MODE_FDD,
-                            &phy_cfg.prach)) {
-    logger.warning("Could not set phy rach config.");
-    return;
+  if (ul_bwp.pucch_cfg_common_present && ul_bwp.pucch_cfg_common.is_setup()) {
+    fill_phy_pucch_cfg_common(ul_bwp.pucch_cfg_common.setup(), &phy_cfg.pucch.common);
   }
-
-  // Apply PDCCH Config Common
-  fill_phy_pdcch_cfg_common(sib1.serving_cell_cfg_common.dl_cfg_common.init_dl_bwp.pdcch_cfg_common.setup(),
-                            &phy_cfg.pdcch);
-
-  // Apply Carrier Config
-  fill_phy_carrier_cfg(sib1.serving_cell_cfg_common, &phy_cfg.carrier);
+  if (!phy_cfg.prach_nr_tdd) {
+    fill_phy_pdcch_cfg_common(dl_bwp.pdcch_cfg_common.setup(), &phy_cfg.pdcch);
+  }
 
   // Apply SSB Config
   fill_phy_ssb_cfg(sib1.serving_cell_cfg_common, &phy_cfg.ssb);
@@ -503,15 +587,21 @@ void rrc_nr::handle_sib1(const sib1_s& sib1)
     phy_cfg.t_offset = 25600;
   }
 
-  phy_cfg_state = PHY_CFG_STATE_SA_SIB_CFG;
-  phy_cfg.apply_t_offset = true; // apply t_offset only once, after SIB1, otherwise RAR TA will be cleared.
-  if (not phy->set_config(phy_cfg)) {
+  // Apply the SIB1 offset once. Later BWP reconfigurations must preserve timing advance acquired in the RAR.
+  phy_cfg_state          = PHY_CFG_STATE_SA_SIB_CFG;
+  phy_cfg.apply_t_offset = true;
+  bool accepted          = phy->set_config(phy_cfg);
+  phy_cfg.apply_t_offset = false;
+  if (!accepted) {
     logger.warning("Could not set phy config.");
+    reject_sib1();
     return;
   }
-  phy_cfg.apply_t_offset = false; // do not apply t_offset after RAR
-  // Notify cell selector of successful SIB1 reception
-  cell_selector.trigger(true);
+
+  // Wait for the TDD pattern and PRACH configuration to reach the workers before asking MAC for access.
+  if (!phy_cfg.prach_nr_tdd) {
+    cell_selector.trigger(true);
+  }
 }
 
 void rrc_nr::write_pdu_pcch(srsran::unique_byte_buffer_t pdu) {}
@@ -687,13 +777,13 @@ void rrc_nr::send_con_setup_complete(srsran::unique_byte_buffer_t nas_msg)
   send_ul_dcch_msg(srb_to_lcid(nr_srb::srb1), ul_dcch_msg);
 }
 
-void rrc_nr::send_rrc_reconfig_complete()
+void rrc_nr::send_rrc_reconfig_complete(uint8_t id)
 {
   logger.debug("Preparing RRC Connection Reconfig Complete");
 
   asn1::rrc_nr::ul_dcch_msg_s ul_dcch_msg;
   auto& rrc_reconfig_complete = ul_dcch_msg.msg.set_c1().set_rrc_recfg_complete().crit_exts.set_rrc_recfg_complete();
-  ul_dcch_msg.msg.c1().rrc_recfg_complete().rrc_transaction_id = transaction_id;
+  ul_dcch_msg.msg.c1().rrc_recfg_complete().rrc_transaction_id = id;
 
   send_ul_dcch_msg(srb_to_lcid(nr_srb::srb1), ul_dcch_msg);
 }
@@ -747,6 +837,11 @@ int rrc_nr::send_ue_capability_info(const asn1::rrc_nr::ue_cap_enquiry_s& msg)
       for (const auto band : args.supported_bands_nr) {
         band_nr_s band_nr;
         band_nr.band_nr = band;
+        if (rrc_eutra == nullptr && band == 78 && args.supported_bands_nr.size() == 1 &&
+            phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD && meas_cells.serving_cell().has_sib1()) {
+          fill_n78_capabilities(
+              args, meas_cells.serving_cell().sib1ptr()->serving_cell_cfg_common, band_nr, ue_cap.feature_sets);
+        }
         ue_cap.rf_params.supported_band_list_nr.push_back(band_nr);
 
         // supportedBandCombinationList
@@ -758,27 +853,29 @@ int rrc_nr::send_ue_capability_info(const asn1::rrc_nr::ue_cap_enquiry_s& msg)
       }
       // featureSets
       ue_cap.feature_sets_present = true;
-      feature_set_dl_per_cc_s feature_set_dl_per_cc;
-      feature_set_ul_per_cc_s feature_set_ul_per_cc;
+      if (ue_cap.feature_sets.feature_sets_dl_per_cc.size() == 0) {
+        feature_set_dl_per_cc_s feature_set_dl_per_cc;
+        feature_set_ul_per_cc_s feature_set_ul_per_cc;
 
-      feature_set_dl_per_cc.supported_bw_dl.set_fr1().value = supported_bw_c::fr1_opts::mhz10;
-      feature_set_ul_per_cc.supported_bw_ul.set_fr1().value = supported_bw_c::fr1_opts::mhz10;
+        feature_set_dl_per_cc.supported_bw_dl.set_fr1().value = supported_bw_c::fr1_opts::mhz10;
+        feature_set_ul_per_cc.supported_bw_ul.set_fr1().value = supported_bw_c::fr1_opts::mhz10;
 
-      switch (args.scs) {
-        case srsran_subcarrier_spacing_15kHz:
-          feature_set_dl_per_cc.supported_subcarrier_spacing_dl = subcarrier_spacing_opts::khz15;
-          feature_set_ul_per_cc.supported_subcarrier_spacing_ul = subcarrier_spacing_opts::khz15;
-          break;
-        case srsran_subcarrier_spacing_30kHz:
-          feature_set_dl_per_cc.supported_subcarrier_spacing_dl = subcarrier_spacing_opts::khz30;
-          feature_set_ul_per_cc.supported_subcarrier_spacing_ul = subcarrier_spacing_opts::khz30;
-          break;
-        default:
-          logger.warning("Unsupported subcarrier spacing value");
+        switch (args.scs) {
+          case srsran_subcarrier_spacing_15kHz:
+            feature_set_dl_per_cc.supported_subcarrier_spacing_dl = subcarrier_spacing_opts::khz15;
+            feature_set_ul_per_cc.supported_subcarrier_spacing_ul = subcarrier_spacing_opts::khz15;
+            break;
+          case srsran_subcarrier_spacing_30kHz:
+            feature_set_dl_per_cc.supported_subcarrier_spacing_dl = subcarrier_spacing_opts::khz30;
+            feature_set_ul_per_cc.supported_subcarrier_spacing_ul = subcarrier_spacing_opts::khz30;
+            break;
+          default:
+            logger.warning("Unsupported subcarrier spacing value");
+        }
+
+        ue_cap.feature_sets.feature_sets_dl_per_cc.push_back(feature_set_dl_per_cc);
+        ue_cap.feature_sets.feature_sets_ul_per_cc.push_back(feature_set_ul_per_cc);
       }
-
-      ue_cap.feature_sets.feature_sets_dl_per_cc.push_back(feature_set_dl_per_cc);
-      ue_cap.feature_sets.feature_sets_ul_per_cc.push_back(feature_set_ul_per_cc);
 
 #if 1
       ue_cap_rat_container.ue_cap_rat_container.resize(512);
@@ -1173,12 +1270,59 @@ bool rrc_nr::apply_mac_cell_group(const mac_cell_group_cfg_s& mac_cell_group_cfg
   return true;
 }
 
+// Dedicated time-domain lists have the same SLIV and mapping type encoding as the common lists.
+template <typename T>
+static bool apply_dedicated_time_ra(const T& list, srsran_sch_hl_cfg_nr_t& sch)
+{
+  sch.nof_dedicated_time_ra = 0;
+  if (!list.is_setup()) {
+    return true;
+  }
+  for (const auto& allocation : list.setup()) {
+    if (sch.nof_dedicated_time_ra >= SRSRAN_MAX_NOF_TIME_RA ||
+        !make_phy_common_time_ra(allocation, &sch.dedicated_time_ra[sch.nof_dedicated_time_ra])) {
+      return false;
+    }
+    ++sch.nof_dedicated_time_ra;
+  }
+  return true;
+}
+
+bool rrc_nr::apply_dedicated_bwp(const bwp_dl_ded_s* dl, const bwp_ul_ded_s* ul)
+{
+  // In a modification, an absent channel configuration keeps its previous value.
+  if (dl && dl->pdcch_cfg_present &&
+      (!dl->pdcch_cfg.is_setup() || !apply_sp_cell_init_dl_pdcch(dl->pdcch_cfg.setup()))) {
+    return false;
+  }
+  if (dl && dl->pdsch_cfg_present &&
+      (!dl->pdsch_cfg.is_setup() || !apply_sp_cell_init_dl_pdsch(dl->pdsch_cfg.setup()))) {
+    return false;
+  }
+  if (ul && ul->pucch_cfg_present &&
+      (!ul->pucch_cfg.is_setup() || !apply_sp_cell_ded_ul_pucch(ul->pucch_cfg.setup()))) {
+    return false;
+  }
+  if (ul && ul->pusch_cfg_present &&
+      (!ul->pusch_cfg.is_setup() || !apply_sp_cell_ded_ul_pusch(ul->pusch_cfg.setup()))) {
+    return false;
+  }
+  if (rrc_eutra == nullptr && phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD &&
+      !align_tdd_coresets(phy_cfg.carrier, phy_cfg.pdcch)) {
+    logger.warning("Invalid PDCCH configuration for BWP %u", phy_cfg.active_bwp_id);
+    return false;
+  }
+  return true;
+}
+
 bool rrc_nr::apply_sp_cell_init_dl_pdcch(const asn1::rrc_nr::pdcch_cfg_s& pdcch_cfg)
 {
   if (pdcch_cfg.search_spaces_to_add_mod_list.size() > 0) {
     for (uint32_t i = 0; i < pdcch_cfg.search_spaces_to_add_mod_list.size(); i++) {
-      srsran_search_space_t search_space;
-      if (make_phy_search_space_cfg(pdcch_cfg.search_spaces_to_add_mod_list[i], &search_space) == true) {
+      srsran_search_space_t search_space = {};
+      if (make_phy_search_space_cfg(pdcch_cfg.search_spaces_to_add_mod_list[i], &search_space) &&
+          search_space.id < SRSRAN_UE_DL_NR_MAX_NOF_SEARCH_SPACE &&
+          search_space.coreset_id < SRSRAN_UE_DL_NR_MAX_NOF_CORESET) {
         phy_cfg.pdcch.search_space[search_space.id]         = search_space;
         phy_cfg.pdcch.search_space_present[search_space.id] = true;
       } else {
@@ -1192,8 +1336,9 @@ bool rrc_nr::apply_sp_cell_init_dl_pdcch(const asn1::rrc_nr::pdcch_cfg_s& pdcch_
   }
   if (pdcch_cfg.ctrl_res_set_to_add_mod_list.size() > 0) {
     for (uint32_t i = 0; i < pdcch_cfg.ctrl_res_set_to_add_mod_list.size(); i++) {
-      srsran_coreset_t coreset;
-      if (make_phy_coreset_cfg(pdcch_cfg.ctrl_res_set_to_add_mod_list[i], &coreset) == true) {
+      srsran_coreset_t coreset = {};
+      if (make_phy_coreset_cfg(pdcch_cfg.ctrl_res_set_to_add_mod_list[i], &coreset) &&
+          coreset.id < SRSRAN_UE_DL_NR_MAX_NOF_CORESET) {
         phy_cfg.pdcch.coreset[coreset.id]         = coreset;
         phy_cfg.pdcch.coreset_present[coreset.id] = true;
       } else {
@@ -1209,6 +1354,10 @@ bool rrc_nr::apply_sp_cell_init_dl_pdcch(const asn1::rrc_nr::pdcch_cfg_s& pdcch_
 
 bool rrc_nr::apply_sp_cell_init_dl_pdsch(const asn1::rrc_nr::pdsch_cfg_s& pdsch_cfg)
 {
+  if (pdsch_cfg.pdsch_time_domain_alloc_list_present &&
+      !apply_dedicated_time_ra(pdsch_cfg.pdsch_time_domain_alloc_list, phy_cfg.pdsch)) {
+    return false;
+  }
   if (pdsch_cfg.mcs_table_present) {
     switch (pdsch_cfg.mcs_table) {
       case pdsch_cfg_s::mcs_table_opts::qam256:
@@ -1254,8 +1403,7 @@ bool rrc_nr::apply_sp_cell_init_dl_pdsch(const asn1::rrc_nr::pdsch_cfg_s& pdsch_
     for (uint32_t i = 0; i < pdsch_cfg.zp_csi_rs_res_to_add_mod_list.size(); i++) {
       srsran_csi_rs_zp_resource_t zp_csi_rs_resource;
       if (make_phy_zp_csi_rs_resource(pdsch_cfg.zp_csi_rs_res_to_add_mod_list[i], &zp_csi_rs_resource) == true) {
-        // temporally store csi_rs_zp_res
-        csi_rs_zp_res[zp_csi_rs_resource.id] = zp_csi_rs_resource;
+        bwp_res.zp[zp_csi_rs_resource.id] = zp_csi_rs_resource;
       } else {
         logger.warning("Warning while building zp_csi_rs resource");
         return false;
@@ -1270,14 +1418,18 @@ bool rrc_nr::apply_sp_cell_init_dl_pdsch(const asn1::rrc_nr::pdsch_cfg_s& pdsch_
       return false;
     }
     if (pdsch_cfg.p_zp_csi_rs_res_set.type() == setup_release_c<zp_csi_rs_res_set_s>::types_opts::setup) {
+      if (pdsch_cfg.p_zp_csi_rs_res_set.setup().zp_csi_rs_res_id_list.size() > SRSRAN_PHCH_CFG_MAX_NOF_CSI_RS_PER_SET) {
+        return false;
+      }
+      phy_cfg.pdsch.p_zp_csi_rs_set.count = 0;
       for (uint32_t i = 0; i < pdsch_cfg.p_zp_csi_rs_res_set.setup().zp_csi_rs_res_id_list.size(); i++) {
         uint8_t res = pdsch_cfg.p_zp_csi_rs_res_set.setup().zp_csi_rs_res_id_list[i];
         // use temporally stored values to assign
-        if (csi_rs_zp_res.find(res) == csi_rs_zp_res.end()) {
-          logger.warning("Can not find p_zp_csi_rs_res in temporally stored csi_rs_zp_res");
+        if (bwp_res.zp.find(res) == bwp_res.zp.end()) {
+          logger.warning("Can not find p_zp_csi_rs_res in stored ZP-CSI-RS resources");
           return false;
         }
-        phy_cfg.pdsch.p_zp_csi_rs_set.data[i] = csi_rs_zp_res[res];
+        phy_cfg.pdsch.p_zp_csi_rs_set.data[i] = bwp_res.zp[res];
         phy_cfg.pdsch.p_zp_csi_rs_set.count += 1;
       }
     } else {
@@ -1291,7 +1443,10 @@ bool rrc_nr::apply_sp_cell_init_dl_pdsch(const asn1::rrc_nr::pdsch_cfg_s& pdsch_
 bool rrc_nr::apply_res_csi_report_cfg(const asn1::rrc_nr::csi_report_cfg_s& csi_report_cfg)
 {
   uint32_t                   report_cfg_id = csi_report_cfg.report_cfg_id;
-  srsran_csi_hl_report_cfg_t srsran_csi_hl_report_cfg;
+  if (report_cfg_id >= SRSRAN_CSI_MAX_NOF_REPORT) {
+    return false;
+  }
+  srsran_csi_hl_report_cfg_t srsran_csi_hl_report_cfg = {};
   if (make_phy_csi_report(csi_report_cfg, &srsran_csi_hl_report_cfg) == true) {
     phy_cfg.csi.reports[report_cfg_id] = srsran_csi_hl_report_cfg;
   } else {
@@ -1303,8 +1458,8 @@ bool rrc_nr::apply_res_csi_report_cfg(const asn1::rrc_nr::csi_report_cfg_s& csi_
       uint32_t res_id = csi_report_cfg.report_cfg_type.periodic()
                             .pucch_csi_res_list[0]
                             .pucch_res; // TODO: support and check more items
-      if (pucch_res_list.contains(res_id)) {
-        phy_cfg.csi.reports[report_cfg_id].periodic.resource = pucch_res_list[res_id];
+      if (bwp_res.pucch.contains(res_id)) {
+        phy_cfg.csi.reports[report_cfg_id].periodic.resource = bwp_res.pucch[res_id];
       } else {
         logger.error("Resources set not present for assigning pucch sets (res_id %d)", res_id);
         return false;
@@ -1328,8 +1483,7 @@ bool rrc_nr::apply_csi_meas_cfg(const asn1::rrc_nr::csi_meas_cfg_s& csi_meas_cfg
   for (uint32_t i = 0; i < csi_meas_cfg.nzp_csi_rs_res_to_add_mod_list.size(); i++) {
     srsran_csi_rs_nzp_resource_t csi_rs_nzp_resource;
     if (make_phy_nzp_csi_rs_resource(csi_meas_cfg.nzp_csi_rs_res_to_add_mod_list[i], &csi_rs_nzp_resource) == true) {
-      // temporally store csi_rs_zp_res
-      csi_rs_nzp_res[csi_rs_nzp_resource.id] = csi_rs_nzp_resource;
+      bwp_res.nzp[csi_rs_nzp_resource.id] = csi_rs_nzp_resource;
     } else {
       logger.warning("Warning while building phy_nzp_csi_rs resource");
       return false;
@@ -1338,14 +1492,20 @@ bool rrc_nr::apply_csi_meas_cfg(const asn1::rrc_nr::csi_meas_cfg_s& csi_meas_cfg
 
   for (uint32_t i = 0; i < csi_meas_cfg.nzp_csi_rs_res_set_to_add_mod_list.size(); i++) {
     uint8_t set_id = csi_meas_cfg.nzp_csi_rs_res_set_to_add_mod_list[i].nzp_csi_res_set_id;
+    if (set_id >= SRSRAN_PHCH_CFG_MAX_NOF_CSI_RS_SETS ||
+        csi_meas_cfg.nzp_csi_rs_res_set_to_add_mod_list[i].nzp_csi_rs_res.size() >
+            SRSRAN_PHCH_CFG_MAX_NOF_CSI_RS_PER_SET) {
+      return false;
+    }
+    phy_cfg.pdsch.nzp_csi_rs_sets[set_id] = {};
     for (uint32_t j = 0; j < csi_meas_cfg.nzp_csi_rs_res_set_to_add_mod_list[i].nzp_csi_rs_res.size(); j++) {
       uint8_t res = csi_meas_cfg.nzp_csi_rs_res_set_to_add_mod_list[i].nzp_csi_rs_res[j];
       // use temporally stored values to assign
-      if (csi_rs_nzp_res.find(res) == csi_rs_nzp_res.end()) {
-        logger.warning("Can not find nzp_csi_rs_res in temporally stored csi_rs_nzp_res");
+      if (bwp_res.nzp.find(res) == bwp_res.nzp.end()) {
+        logger.warning("Can not find nzp_csi_rs_res in stored NZP-CSI-RS resources");
         return false;
       }
-      phy_cfg.pdsch.nzp_csi_rs_sets[set_id].data[j] = csi_rs_nzp_res[res];
+      phy_cfg.pdsch.nzp_csi_rs_sets[set_id].data[j] = bwp_res.nzp[res];
       phy_cfg.pdsch.nzp_csi_rs_sets[set_id].count += 1;
     }
     if (csi_meas_cfg.nzp_csi_rs_res_set_to_add_mod_list[i].trs_info_present) {
@@ -1586,10 +1746,20 @@ bool rrc_nr::apply_sp_cell_ded_ul_pucch(const asn1::rrc_nr::pucch_cfg_s& pucch_c
   if (pucch_cfg.res_to_add_mod_list.size() > 0) {
     for (uint32_t i = 0; i < pucch_cfg.res_to_add_mod_list.size(); i++) {
       uint32_t res_id = pucch_cfg.res_to_add_mod_list[i].pucch_res_id;
-      pucch_res_list.insert(res_id, {});
-      if (!make_phy_res_config(pucch_cfg.res_to_add_mod_list[i], format_2_max_code_rate, &pucch_res_list[res_id])) {
+      bwp_res.pucch.insert(res_id, {});
+      if (!make_phy_res_config(pucch_cfg.res_to_add_mod_list[i], format_2_max_code_rate, &bwp_res.pucch[res_id])) {
         logger.warning("Warning while building pucch_nr_resource structure");
         return false;
+      }
+      if (rrc_eutra == nullptr && phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD) {
+        const auto& resource = bwp_res.pucch[res_id];
+        uint32_t    prbs     = std::max(1U, resource.nof_prb);
+        if (resource.starting_prb + prbs > phy_cfg.carrier.nof_prb ||
+            (resource.intra_slot_hopping && resource.second_hop_prb + prbs > phy_cfg.carrier.nof_prb) ||
+            resource.start_symbol_idx + resource.nof_symbols > SRSRAN_NSYMB_PER_SLOT_NR) {
+          logger.warning("PUCCH resource %u exceeds BWP %u", res_id, phy_cfg.active_bwp_id);
+          return false;
+        }
       }
     }
   } else {
@@ -1602,14 +1772,21 @@ bool rrc_nr::apply_sp_cell_ded_ul_pucch(const asn1::rrc_nr::pucch_cfg_s& pucch_c
   if (pucch_cfg.res_set_to_add_mod_list.size() > 0) {
     for (uint32_t i = 0; i < pucch_cfg.res_set_to_add_mod_list.size(); i++) {
       uint32_t set_id                          = pucch_cfg.res_set_to_add_mod_list[i].pucch_res_set_id;
+      if (set_id >= SRSRAN_PUCCH_NR_MAX_NOF_SETS ||
+          pucch_cfg.res_set_to_add_mod_list[i].res_list.size() > SRSRAN_PUCCH_NR_MAX_NOF_RESOURCES_PER_SET) {
+        return false;
+      }
       phy_cfg.pucch.sets[set_id].nof_resources = pucch_cfg.res_set_to_add_mod_list[i].res_list.size();
       for (uint32_t j = 0; j < pucch_cfg.res_set_to_add_mod_list[i].res_list.size(); j++) {
         uint32_t res_id = pucch_cfg.res_set_to_add_mod_list[i].res_list[j];
-        if (pucch_res_list.contains(res_id)) {
-          phy_cfg.pucch.sets[set_id].resources[j] = pucch_res_list[res_id];
+        if (bwp_res.pucch.contains(res_id)) {
+          phy_cfg.pucch.sets[set_id].resources[j] = bwp_res.pucch[res_id];
         } else {
           logger.error(
               "Resources set not present for assign pucch sets (res_id %d, setid %d, j %d)", res_id, set_id, j);
+          if (rrc_eutra == nullptr && phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD) {
+            return false;
+          }
         }
       }
     }
@@ -1618,7 +1795,10 @@ bool rrc_nr::apply_sp_cell_ded_ul_pucch(const asn1::rrc_nr::pucch_cfg_s& pucch_c
   if (pucch_cfg.sched_request_res_to_add_mod_list.size() > 0) {
     for (uint32_t i = 0; i < pucch_cfg.sched_request_res_to_add_mod_list.size(); i++) {
       uint32_t                      sr_res_id = pucch_cfg.sched_request_res_to_add_mod_list[i].sched_request_res_id;
-      srsran_pucch_nr_sr_resource_t srsran_pucch_nr_sr_resource;
+      if (sr_res_id >= SRSRAN_PUCCH_MAX_NOF_SR_RESOURCES) {
+        return false;
+      }
+      srsran_pucch_nr_sr_resource_t srsran_pucch_nr_sr_resource = {};
       if (make_phy_sr_resource(pucch_cfg.sched_request_res_to_add_mod_list[i], &srsran_pucch_nr_sr_resource) ==
           true) { // TODO: fix that if indexing is solved
         phy_cfg.pucch.sr_resources[sr_res_id] = srsran_pucch_nr_sr_resource;
@@ -1626,8 +1806,8 @@ bool rrc_nr::apply_sp_cell_ded_ul_pucch(const asn1::rrc_nr::pucch_cfg_s& pucch_c
         // Set PUCCH resource
         if (pucch_cfg.sched_request_res_to_add_mod_list[i].res_present) {
           uint32_t pucch_res_id = pucch_cfg.sched_request_res_to_add_mod_list[i].res;
-          if (pucch_res_list.contains(pucch_res_id)) {
-            phy_cfg.pucch.sr_resources[sr_res_id].resource = pucch_res_list[pucch_res_id];
+          if (bwp_res.pucch.contains(pucch_res_id)) {
+            phy_cfg.pucch.sr_resources[sr_res_id].resource = bwp_res.pucch[pucch_res_id];
           } else {
             logger.warning("Warning SR (%d) PUCCH resource is invalid (%d)", sr_res_id, pucch_res_id);
             phy_cfg.pucch.sr_resources[sr_res_id].configured = false;
@@ -1664,6 +1844,10 @@ bool rrc_nr::apply_sp_cell_ded_ul_pucch(const asn1::rrc_nr::pucch_cfg_s& pucch_c
 
 bool rrc_nr::apply_sp_cell_ded_ul_pusch(const asn1::rrc_nr::pusch_cfg_s& pusch_cfg)
 {
+  if (pusch_cfg.pusch_time_domain_alloc_list_present &&
+      !apply_dedicated_time_ra(pusch_cfg.pusch_time_domain_alloc_list, phy_cfg.pusch)) {
+    return false;
+  }
   if (pusch_cfg.mcs_table_present) {
     switch (pusch_cfg.mcs_table) {
       case pusch_cfg_s::mcs_table_opts::qam256:
@@ -1741,14 +1925,21 @@ bool rrc_nr::apply_sp_cell_ded_ul_pusch(const asn1::rrc_nr::pusch_cfg_s& pusch_c
   return true;
 };
 
-bool rrc_nr::apply_sp_cell_cfg(const sp_cell_cfg_s& sp_cell_cfg)
+void rrc_nr::complete_tdd_configuration(bool success)
 {
-  update_sp_cell_cfg(sp_cell_cfg);
-
-  return true;
+  if (!previous_tdd_cfg) {
+    return;
+  }
+  if (!success) {
+    phy_cfg         = previous_tdd_cfg->cfg;
+    bandwidth_parts = std::move(previous_tdd_cfg->bandwidth_parts);
+    bwp_res         = std::move(previous_tdd_cfg->resources);
+    logger.warning("Restored TDD BWP %u after failed PHY configuration", phy_cfg.active_bwp_id);
+  }
+  previous_tdd_cfg.reset();
 }
 
-bool rrc_nr::update_sp_cell_cfg(const sp_cell_cfg_s& sp_cell_cfg)
+bool rrc_nr::apply_sp_cell_cfg(const sp_cell_cfg_s& sp_cell_cfg)
 {
   // NSA specific handling to defer CSI, SR, SRS config until after RA (see TS 38.331, Section 5.3.5.3)
   srsran_csi_hl_cfg_t prev_csi = phy_cfg.csi;
@@ -1810,78 +2001,51 @@ bool rrc_nr::update_sp_cell_cfg(const sp_cell_cfg_s& sp_cell_cfg)
 
   // Dedicated config
   if (sp_cell_cfg.sp_cell_cfg_ded_present) {
-    // Dedicated Downlink
-    if (sp_cell_cfg.sp_cell_cfg_ded.init_dl_bwp_present) {
-      if (sp_cell_cfg.sp_cell_cfg_ded.init_dl_bwp.pdcch_cfg_present) {
-        if (sp_cell_cfg.sp_cell_cfg_ded.init_dl_bwp.pdcch_cfg.type() ==
-            setup_release_c<pdcch_cfg_s>::types_opts::setup) {
-          if (apply_sp_cell_init_dl_pdcch(sp_cell_cfg.sp_cell_cfg_ded.init_dl_bwp.pdcch_cfg.setup()) == false) {
-            return false;
-          }
-        } else {
-          logger.warning("Option pdcch_cfg not of type setup");
+    const auto& dedicated = sp_cell_cfg.sp_cell_cfg_ded;
+    const auto* dl        = dedicated.init_dl_bwp_present ? &dedicated.init_dl_bwp : nullptr;
+    const auto* ul =
+        dedicated.ul_cfg_present && dedicated.ul_cfg.init_ul_bwp_present ? &dedicated.ul_cfg.init_ul_bwp : nullptr;
+    if (rrc_eutra == nullptr && !sp_cell_cfg.recfg_with_sync_present && phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD) {
+      const auto* sib1 = meas_cells.serving_cell().sib1ptr();
+      // The RRC message can modify the initial BWP even while a different BWP is active.
+      if (phy_cfg.active_bwp_id == 0) {
+        if (!apply_dedicated_bwp(dl, ul)) {
           return false;
         }
-      } else {
-        logger.warning("Option pdcch_cfg not present");
+      } else if (dl || ul) {
+        auto active_cfg       = phy_cfg;
+        auto active_resources = std::move(bwp_res);
+        if (!bandwidth_parts.restore_initial(phy_cfg, bwp_res) || !apply_dedicated_bwp(dl, ul)) {
+          return false;
+        }
+        bandwidth_parts.save_initial(phy_cfg, bwp_res);
+        phy_cfg = active_cfg;
+        bwp_res = std::move(active_resources);
+      }
+      bool configure_dedicated = false;
+      if (!sib1 ||
+          !bandwidth_parts.select(sib1->serving_cell_cfg_common, dedicated, phy_cfg, bwp_res, configure_dedicated)) {
+        logger.warning("Cannot select the requested TDD bandwidth part");
         return false;
       }
-      if (sp_cell_cfg.sp_cell_cfg_ded.init_dl_bwp.pdsch_cfg_present) {
-        if (sp_cell_cfg.sp_cell_cfg_ded.init_dl_bwp.pdsch_cfg.type() ==
-            setup_release_c<pdsch_cfg_s>::types_opts::setup) {
-          if (apply_sp_cell_init_dl_pdsch(sp_cell_cfg.sp_cell_cfg_ded.init_dl_bwp.pdsch_cfg.setup()) == false) {
-            logger.error("Couldn't apply PDSCH config for initial DL BWP in SpCell Cfg dedicated");
-            return false;
-          };
-        } else {
-          logger.warning("Option pdsch_cfg_cfg not of type setup");
+      if (configure_dedicated) {
+        dl = &bandwidth_parts.downlink(phy_cfg.active_bwp_id);
+        ul = &bandwidth_parts.uplink(phy_cfg.active_bwp_id);
+        if (!dl->pdcch_cfg_present || !dl->pdsch_cfg_present || !ul->pucch_cfg_present || !ul->pusch_cfg_present) {
+          logger.warning("Incomplete dedicated channels for BWP %u", phy_cfg.active_bwp_id);
           return false;
         }
-      } else {
-        logger.warning("Option pdsch_cfg not present");
-        return false;
+        if (!apply_dedicated_bwp(dl, ul)) {
+          return false;
+        }
       }
-    } else {
-      logger.warning("Option init_dl_bwp not present");
-      return false;
-    }
-    // Dedicated Uplink
-    if (sp_cell_cfg.sp_cell_cfg_ded.ul_cfg_present) {
-      if (sp_cell_cfg.sp_cell_cfg_ded.ul_cfg.init_ul_bwp_present) {
-        if (sp_cell_cfg.sp_cell_cfg_ded.ul_cfg.init_ul_bwp.pucch_cfg_present) {
-          if (sp_cell_cfg.sp_cell_cfg_ded.ul_cfg.init_ul_bwp.pucch_cfg.type() ==
-              setup_release_c<pucch_cfg_s>::types_opts::setup) {
-            if (apply_sp_cell_ded_ul_pucch(sp_cell_cfg.sp_cell_cfg_ded.ul_cfg.init_ul_bwp.pucch_cfg.setup()) == false) {
-              return false;
-            }
-          } else {
-            logger.warning("Option pucch_cfg not of type setup");
-            return false;
-          }
-        } else {
-          logger.warning("Option pucch_cfg for initial UL BWP in spCellConfigDedicated not present");
-          return false;
-        }
-        if (sp_cell_cfg.sp_cell_cfg_ded.ul_cfg.init_ul_bwp.pusch_cfg_present) {
-          if (sp_cell_cfg.sp_cell_cfg_ded.ul_cfg.init_ul_bwp.pusch_cfg.type() ==
-              setup_release_c<pusch_cfg_s>::types_opts::setup) {
-            if (apply_sp_cell_ded_ul_pusch(sp_cell_cfg.sp_cell_cfg_ded.ul_cfg.init_ul_bwp.pusch_cfg.setup()) == false) {
-              return false;
-            }
-          } else {
-            logger.warning("Option pusch_cfg not of type setup");
-            return false;
-          }
-        } else {
-          logger.warning("Option pusch_cfg in spCellConfigDedicated not present");
-          return false;
-        }
-      } else {
-        logger.warning("Option init_ul_bwp in spCellConfigDedicated not present");
-        return false;
-      }
-    } else {
-      logger.warning("Option ul_cfg in spCellConfigDedicated not present");
+      logger.info("Active TDD BWP %u: %u PRB, SCS %s, grid offset %.1f subcarriers",
+                  phy_cfg.active_bwp_id,
+                  phy_cfg.carrier.nof_prb,
+                  srsran_subcarrier_spacing_to_str(phy_cfg.carrier.scs),
+                  phy_cfg.carrier.grid_offset);
+    } else if (dl == nullptr || ul == nullptr || !dl->pdcch_cfg_present || !dl->pdsch_cfg_present ||
+               !ul->pucch_cfg_present || !ul->pusch_cfg_present || !apply_dedicated_bwp(dl, ul)) {
       return false;
     }
 
@@ -1928,7 +2092,7 @@ bool rrc_nr::update_sp_cell_cfg(const sp_cell_cfg_s& sp_cell_cfg)
   } else {
     // apply full config immediately
     phy_cfg_state = PHY_CFG_STATE_SA_FULL_CFG;
-    phy->set_config(phy_cfg); // t_offset is not applied
+    return phy->set_config(phy_cfg);
   }
 
   return true;
@@ -1948,9 +2112,9 @@ bool rrc_nr::apply_phy_cell_group_cfg(const phys_cell_group_cfg_s& phys_cell_gro
 
 bool rrc_nr::apply_cell_group_cfg(const cell_group_cfg_s& cell_group_cfg)
 {
-  update_cell_group_cfg(cell_group_cfg);
-
-  return true;
+  const bool success = update_cell_group_cfg(cell_group_cfg);
+  // Preserve best-effort handling of optional reconfiguration IEs on the legacy FDD and NSA paths.
+  return success || rrc_eutra != nullptr || phy_cfg.duplex.mode != SRSRAN_DUPLEX_MODE_TDD;
 }
 
 bool rrc_nr::update_cell_group_cfg(const cell_group_cfg_s& cell_group_cfg)
@@ -1967,15 +2131,24 @@ bool rrc_nr::update_cell_group_cfg(const cell_group_cfg_s& cell_group_cfg)
       return false;
     }
   }
-  if (cell_group_cfg.phys_cell_group_cfg_present) {
-    if (apply_phy_cell_group_cfg(cell_group_cfg.phys_cell_group_cfg) == false) {
+  // The PHY validates the sample rate immediately, then applies the BWP to the workers asynchronously.
+  bool tdd = rrc_eutra == nullptr && phy_cfg.duplex.mode == SRSRAN_DUPLEX_MODE_TDD &&
+             cell_group_cfg.sp_cell_cfg_present && !cell_group_cfg.sp_cell_cfg.recfg_with_sync_present;
+  if (tdd) {
+    if (previous_tdd_cfg) {
+      logger.warning("A TDD PHY configuration is already pending");
       return false;
     }
+    previous_tdd_cfg = std::make_unique<tdd_configuration>(tdd_configuration{phy_cfg, bandwidth_parts, bwp_res});
   }
-  if (cell_group_cfg.sp_cell_cfg_present) {
-    if (update_sp_cell_cfg(cell_group_cfg.sp_cell_cfg) == false) {
-      return false;
+
+  if ((cell_group_cfg.phys_cell_group_cfg_present && !apply_phy_cell_group_cfg(cell_group_cfg.phys_cell_group_cfg)) ||
+      (cell_group_cfg.sp_cell_cfg_present && !apply_sp_cell_cfg(cell_group_cfg.sp_cell_cfg))) {
+    if (tdd) {
+      complete_tdd_configuration(false);
+      phy_cfg_state = PHY_CFG_STATE_NONE;
     }
+    return false;
   }
   return true;
 }
@@ -2325,6 +2498,9 @@ void rrc_nr::cell_select_completed(const rrc_interface_phy_nr::cell_select_resul
 
 void rrc_nr::set_phy_config_complete(bool status)
 {
+  if (phy_cfg_state == PHY_CFG_STATE_SA_FULL_CFG) {
+    complete_tdd_configuration(status);
+  }
   // inform procedures if they are running
   if (conn_setup_proc.is_busy()) {
     conn_setup_proc.trigger(status);
@@ -2343,6 +2519,9 @@ void rrc_nr::set_phy_config_complete(bool status)
       break;
     case PHY_CFG_STATE_SA_SIB_CFG:
       logger.info("PHY configuration with SIB parameters completed.");
+      if (phy_cfg.prach_nr_tdd && cell_selector.is_busy()) {
+        cell_selector.trigger(status);
+      }
       break;
     case PHY_CFG_STATE_SA_FULL_CFG:
       logger.info("PHY configuration completed.");

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "srsue/hdr/phy/phy_nr_sa.h"
+#include "srsran/common/band_helper.h"
 #include "srsran/common/standard_streams.h"
 #include "srsran/srsran.h"
 
@@ -38,7 +39,11 @@ void phy_nr_sa::set_default_args(phy_args_nr_t& args_)
 
 bool phy_nr_sa::check_args(const phy_args_nr_t& args_)
 {
-  if (args_.nof_phy_threads > MAX_WORKERS) {
+  if (args_.max_nof_prb == 0 || args_.max_nof_prb > SRSRAN_MAX_PRB_NR) {
+    srsran::console("Error in PHY args: max_nof_prb must be between 1 and %d\n", SRSRAN_MAX_PRB_NR);
+    return false;
+  }
+  if (args_.nof_phy_threads == 0 || args_.nof_phy_threads > MAX_WORKERS) {
     srsran::console("Error in PHY args: nof_phy_threads must be 1, 2 or 3\n");
     return false;
   }
@@ -162,6 +167,7 @@ bool phy_nr_sa::start_cell_search(const cell_search_args_t& req)
     cfg.ssb_scs                = req.ssb_scs;
     cfg.ssb_pattern            = req.ssb_pattern;
     cfg.duplex_mode            = req.duplex_mode;
+    cfg.duration_ms            = req.duration_ms;
 
     // Request cell search to lower synchronization instance.
     nr::cell_search::ret_t ret = sync.cell_search_run(cfg);
@@ -170,6 +176,7 @@ bool phy_nr_sa::start_cell_search(const cell_search_args_t& req)
     rrc_interface_phy_nr::cell_search_result_t rrc_cs_ret = {};
     rrc_cs_ret.cell_found                                 = ret.result == nr::cell_search::ret_t::CELL_FOUND;
     if (rrc_cs_ret.cell_found) {
+      rrc_cs_ret.ssb_arfcn    = srsran::srsran_band_helper().freq_to_nr_arfcn(req.ssb_freq_hz);
       rrc_cs_ret.pci          = ret.ssb_res.N_id;
       rrc_cs_ret.pbch_msg     = ret.ssb_res.pbch_msg;
       rrc_cs_ret.measurements = ret.ssb_res.measurements;
@@ -240,18 +247,26 @@ int phy_nr_sa::set_rar_grant(uint32_t                                       rar_
 
 bool phy_nr_sa::set_config(const srsran::phy_cfg_nr_t& cfg)
 {
-  // Stash NR configuration
-  config_nr = cfg;
+  if (cfg.carrier.nof_prb > args.max_nof_prb) {
+    logger.error(
+        "Carrier bandwidth %u PRB exceeds the configured maximum %u PRB", cfg.carrier.nof_prb, args.max_nof_prb);
+    return false;
+  }
 
-  // Setup carrier configuration asynchronously
-  cmd_worker.add_cmd([this]() {
-    // Set UE configuration
-    bool ret = workers.set_config(config_nr);
+  // Keep the RF clock fixed across BWP changes. The FFT size follows the active subcarrier spacing.
+  srsran::phy_cfg_nr_t config_nr = cfg;
+  if (cfg.carrier.scs > srsran_subcarrier_spacing_60kHz ||
+      !srsran_carrier_nr_set_srate(&config_nr.carrier, args.srate_hz)) {
+    logger.error("Cannot sample a %u PRB %s grid at %.3f MHz",
+                 cfg.carrier.nof_prb,
+                 srsran_subcarrier_spacing_to_str(cfg.carrier.scs),
+                 args.srate_hz / 1e6);
+    return false;
+  }
 
-    // Pass n_ta_offset to sync
-    if (config_nr.apply_t_offset) {
-      sync.add_ta_offset(config_nr.t_offset);
-    }
+  // Each queued command owns its configuration, including the numerology used for slot dispatch.
+  cmd_worker.add_cmd([this, config_nr]() {
+    bool ret = sync.set_config(config_nr);
 
     // Notify PHY config completion
     if (stack != nullptr) {
@@ -263,20 +278,19 @@ bool phy_nr_sa::set_config(const srsran::phy_cfg_nr_t& cfg)
   return true;
 }
 
-  // Defened Plot function for 5G-SA mode 
-  void phy_nr_sa::start_plot()
-  {
-    // Ensure init_background() has completed (workers.init must be done)
-    if (init_thread.joinable()) {
-      init_thread.join();
-    }
-
-  #ifdef ENABLE_GUI
-    // Start GUI plotting from the first NR SF worker
-    workers[0]->start_plot();
-  #else
-    srsran::console("Trying to start a plot but plots are disabled (ENABLE_GUI)\n");
-  #endif
+// Defened Plot function for 5G-SA mode
+void phy_nr_sa::start_plot()
+{
+  // Ensure init_background() has completed (workers.init must be done)
+  if (init_thread.joinable()) {
+    init_thread.join();
   }
-} // namespace srsue
 
+#ifdef ENABLE_GUI
+  // Start GUI plotting from the first NR SF worker
+  workers[0]->start_plot();
+#else
+  srsran::console("Trying to start a plot but plots are disabled (ENABLE_GUI)\n");
+#endif
+}
+} // namespace srsue

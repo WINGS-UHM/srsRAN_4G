@@ -34,21 +34,25 @@ public:
   void     set_context(const srsran::phy_common_interface::worker_context_t& w_ctx);
   int      read_pdsch_d(cf_t* pdsch_d);
   void     start_plot();
-  void     set_cfg(const srsran::phy_cfg_nr_t& new_cfg)
+  bool     set_cfg(const srsran::phy_cfg_nr_t& new_cfg)
   {
-    for (unsigned i = 0, e = cc_workers.size(); i != e; ++i) {
-      update_cfg(i, new_cfg);
+    for (auto& worker : cc_workers) {
+      if (!worker->update_cfg(new_cfg)) {
+        return false;
+      }
     }
-    sf_len = SRSRAN_SF_LEN_PRB_NR(new_cfg.carrier.nof_prb);
+    scs      = new_cfg.carrier.scs;
+    fft_size = srsran_carrier_nr_fft_size(&new_cfg.carrier);
+    sf_len   = srsran_slot_len_nr(0, scs, fft_size);
+    return true;
   }
 
   void set_prach(cf_t* prach_ptr, float prach_power);
+  void set_nr_prach(const cf_t* samples, uint32_t nof_samples);
 
 private:
   /* Inherited from thread_pool::worker. Function called every subframe to run the DL/UL processing */
   void work_imp() override;
-
-  void update_cfg(uint32_t cc_idx, const srsran::phy_cfg_nr_t& new_cfg);
 
 private:
   std::vector<std::unique_ptr<cc_worker> > cc_workers;
@@ -59,8 +63,11 @@ private:
   srsran::rf_timestamp_t                         tx_time     = {};
   cf_t*                                          prach_ptr   = nullptr;
   float                                          prach_power = 0;
+  uint32_t                                       prach_len   = 0;
   srsran::phy_common_interface::worker_context_t context     = {};
   uint32_t                                       sf_len      = 0;
+  uint32_t                                       fft_size    = 0;
+  srsran_subcarrier_spacing_t                    scs         = srsran_subcarrier_spacing_15kHz;
 };
 
 } // namespace nr

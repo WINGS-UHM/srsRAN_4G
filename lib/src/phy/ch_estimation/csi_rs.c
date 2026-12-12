@@ -389,6 +389,12 @@ int srsran_csi_rs_append_resource_to_pattern(const srsran_carrier_nr_t*         
   pattern.rb_begin            = csi_rs_rb_begin(carrier, resource);
   pattern.rb_end              = csi_rs_rb_end(carrier, resource);
   pattern.rb_stride           = csi_rs_rb_stride(resource);
+  if (pattern.rb_begin >= pattern.rb_end) {
+    return SRSRAN_SUCCESS;
+  }
+  // CSI-RS frequency bands use common RBs. The resource grid and reserved RE mask are local to the active BWP.
+  pattern.rb_begin -= carrier->start;
+  pattern.rb_end -= carrier->start;
 
   // Calculate number of CDM groups
   int nof_cdm_groups = csi_rs_nof_cdm_groups(resource);
@@ -490,7 +496,7 @@ int srsran_csi_rs_nzp_put_resource(const srsran_carrier_nr_t*          carrier,
     for (uint32_t n = rb_begin; n < rb_end; n += rb_stride) {
       for (uint32_t k_idx = 0; k_idx < nof_k; k_idx++) {
         // Calculate sub-carrier index k
-        uint32_t k = SRSRAN_NRE * n + k_list[k_idx];
+        uint32_t k = SRSRAN_NRE * (n - carrier->start) + k_list[k_idx];
 
         // Do we need more r?
         if (r_idx >= 64) {
@@ -589,6 +595,10 @@ static int csi_rs_nzp_measure_resource(const srsran_carrier_nr_t*          carri
   uint32_t rb_end    = csi_rs_rb_end(carrier, &resource->resource_mapping);
   uint32_t rb_stride = csi_rs_rb_stride(&resource->resource_mapping);
 
+  if (rb_begin >= rb_end) {
+    return SRSRAN_ERROR_INVALID_INPUTS;
+  }
+
   // Calculate ideal number of RE per symbol
   uint32_t nof_re = csi_rs_count(resource->resource_mapping.density, rb_end - rb_begin);
 
@@ -621,7 +631,7 @@ static int csi_rs_nzp_measure_resource(const srsran_carrier_nr_t*          carri
     for (uint32_t n = rb_begin; n < rb_end; n += rb_stride) {
       for (uint32_t k_idx = 0; k_idx < nof_k; k_idx++) {
         // Calculate sub-carrier index k
-        uint32_t k = SRSRAN_NRE * n + k_list[k_idx];
+        uint32_t k = SRSRAN_NRE * (n - carrier->start) + k_list[k_idx];
 
         lse[count_re++] = grid[l * SRSRAN_NRE * carrier->nof_prb + k];
       }
@@ -940,6 +950,10 @@ static int csi_rs_zp_measure_resource(const srsran_carrier_nr_t*         carrier
   uint32_t rb_end    = csi_rs_rb_end(carrier, &resource->resource_mapping);
   uint32_t rb_stride = csi_rs_rb_stride(&resource->resource_mapping);
 
+  if (rb_begin >= rb_end) {
+    return SRSRAN_ERROR_INVALID_INPUTS;
+  }
+
   // Calculate ideal number of RE per symbol
   uint32_t nof_re = csi_rs_count(resource->resource_mapping.density, rb_end - rb_begin);
 
@@ -962,7 +976,7 @@ static int csi_rs_zp_measure_resource(const srsran_carrier_nr_t*         carrier
     for (uint32_t n = rb_begin; n < rb_end; n += rb_stride) {
       for (uint32_t k_idx = 0; k_idx < nof_k; k_idx++) {
         // Calculate sub-carrier index k
-        uint32_t k = SRSRAN_NRE * n + k_list[k_idx];
+        uint32_t k = SRSRAN_NRE * (n - carrier->start) + k_list[k_idx];
 
         temp[count_re++] = grid[l * SRSRAN_NRE * carrier->nof_prb + k];
       }

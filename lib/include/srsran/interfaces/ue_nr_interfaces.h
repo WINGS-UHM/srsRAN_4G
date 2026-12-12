@@ -303,6 +303,7 @@ public:
     srsran_subcarrier_spacing_t ssb_scs;
     srsran_ssb_pattern_t        ssb_pattern;
     srsran_duplex_mode_t        duplex_mode;
+    uint32_t                    duration_ms = 100;
   };
 
   /**

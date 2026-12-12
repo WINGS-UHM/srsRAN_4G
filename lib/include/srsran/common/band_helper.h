@@ -216,6 +216,13 @@ public:
     double get_frequency() const;
 
     uint32_t get_gscn() const;
+
+    /// Whether the current global raster frequency is applicable to this operating band.
+    bool in_band() const
+    {
+      uint32_t index = get_gscn();
+      return valid() && index >= gscn_first && index <= gscn_last && (index - gscn_first) % gscn_step == 0;
+    }
   };
 
   sync_raster_t get_sync_raster(uint16_t band, srsran_subcarrier_spacing_t scs) const;

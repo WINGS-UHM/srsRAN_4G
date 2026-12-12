@@ -54,7 +54,8 @@ int srsran_ue_ul_nr_init(srsran_ue_ul_nr_t* q, cf_t* output, const srsran_ue_ul_
 
 int srsran_ue_ul_nr_set_carrier(srsran_ue_ul_nr_t* q, const srsran_carrier_nr_t* carrier)
 {
-  if (q == NULL || carrier == NULL) {
+  uint32_t fft_size = srsran_carrier_nr_fft_size(carrier);
+  if (q == NULL || fft_size == 0 || carrier->nof_prb > q->max_prb) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
@@ -62,8 +63,10 @@ int srsran_ue_ul_nr_set_carrier(srsran_ue_ul_nr_t* q, const srsran_carrier_nr_t*
 
   srsran_ofdm_cfg_t fft_cfg     = {};
   fft_cfg.nof_prb               = carrier->nof_prb;
-  fft_cfg.symbol_sz             = srsran_min_symbol_sz_rb(carrier->nof_prb);
+  fft_cfg.symbol_sz             = fft_size;
   fft_cfg.keep_dc               = true;
+  fft_cfg.nr_scs                = carrier->scs;
+  fft_cfg.grid_offset           = carrier->grid_offset;
   fft_cfg.phase_compensation_hz = carrier->ul_center_frequency_hz;
   if (srsran_ofdm_tx_init_cfg(&q->ifft, &fft_cfg) < SRSRAN_SUCCESS) {
     ERROR("Initiating OFDM");
@@ -97,13 +100,32 @@ void srsran_ue_ul_nr_set_freq_offset(srsran_ue_ul_nr_t* q, float freq_offset_hz)
   q->freq_offset_hz = -freq_offset_hz;
 }
 
+static void ue_ul_nr_generate_signal(srsran_ue_ul_nr_t* q, const srsran_slot_cfg_t* slot_cfg)
+{
+  srsran_ofdm_set_nr_slot(&q->ifft, slot_cfg->idx);
+  srsran_ofdm_tx_sf(&q->ifft);
+
+  // Normalise to peak
+  uint32_t max_idx  = srsran_vec_max_abs_ci(q->ifft.cfg.out_buffer, q->ifft.sf_sz);
+  float    max_peak = cabsf(q->ifft.cfg.out_buffer[max_idx]);
+  if (isnormal(max_peak)) {
+    srsran_vec_sc_prod_cfc(q->ifft.cfg.out_buffer, 0.99f / max_peak, q->ifft.cfg.out_buffer, q->ifft.sf_sz);
+  }
+
+  // Apply frequency offset
+  if (isnormal(q->freq_offset_hz)) {
+    float srate_hz = q->ifft.cfg.symbol_sz * SRSRAN_SUBC_SPACING_NR(q->carrier.scs);
+    srsran_vec_apply_cfo(q->ifft.cfg.out_buffer, -q->freq_offset_hz / srate_hz, q->ifft.cfg.out_buffer, q->ifft.sf_sz);
+  }
+}
+
 int srsran_ue_ul_nr_encode_pusch(srsran_ue_ul_nr_t*            q,
                                  const srsran_slot_cfg_t*      slot_cfg,
                                  const srsran_sch_cfg_nr_t*    pusch_cfg,
                                  const srsran_pusch_data_nr_t* data)
 {
   // Check inputs
-  if (q == NULL || pusch_cfg == NULL || data == NULL) {
+  if (q == NULL || slot_cfg == NULL || pusch_cfg == NULL || data == NULL) {
     return SRSRAN_ERROR_INVALID_INPUTS;
   }
 
@@ -122,21 +144,7 @@ int srsran_ue_ul_nr_encode_pusch(srsran_ue_ul_nr_t*            q,
     return SRSRAN_ERROR;
   }
 
-  // Generate signal
-  srsran_ofdm_tx_sf(&q->ifft);
-
-  // Normalise to peak
-  uint32_t max_idx  = srsran_vec_max_abs_ci(q->ifft.cfg.out_buffer, q->ifft.sf_sz);
-  float    max_peak = cabsf(q->ifft.cfg.out_buffer[max_idx]);
-  if (isnormal(max_peak)) {
-    srsran_vec_sc_prod_cfc(q->ifft.cfg.out_buffer, 0.99f / max_peak, q->ifft.cfg.out_buffer, q->ifft.sf_sz);
-  }
-
-  // Apply frequency offset
-  if (isnormal(q->freq_offset_hz)) {
-    srsran_vec_apply_cfo(
-        q->ifft.cfg.out_buffer, -q->freq_offset_hz / (1000.0f * q->ifft.sf_sz), q->ifft.cfg.out_buffer, q->ifft.sf_sz);
-  }
+  ue_ul_nr_generate_signal(q, slot_cfg);
 
   return SRSRAN_SUCCESS;
 }
@@ -224,21 +232,7 @@ int srsran_ue_ul_nr_encode_pucch(srsran_ue_ul_nr_t*                  q,
       break;
   }
 
-  // Generate signal
-  srsran_ofdm_tx_sf(&q->ifft);
-
-  // Normalise to peak
-  uint32_t max_idx  = srsran_vec_max_abs_ci(q->ifft.cfg.out_buffer, q->ifft.sf_sz);
-  float    max_peak = cabsf(q->ifft.cfg.out_buffer[max_idx]);
-  if (isnormal(max_peak)) {
-    srsran_vec_sc_prod_cfc(q->ifft.cfg.out_buffer, 0.99f / max_peak, q->ifft.cfg.out_buffer, q->ifft.sf_sz);
-  }
-
-  // Apply frequency offset
-  if (isnormal(q->freq_offset_hz)) {
-    srsran_vec_apply_cfo(
-        q->ifft.cfg.out_buffer, -q->freq_offset_hz / (1000.0f * q->ifft.sf_sz), q->ifft.cfg.out_buffer, q->ifft.sf_sz);
-  }
+  ue_ul_nr_generate_signal(q, slot_cfg);
 
   return SRSRAN_SUCCESS;
 }

@@ -39,6 +39,13 @@ struct phy_cfg_nr_t {
   ssb_cfg_t                 ssb      = {};
   bool                      apply_t_offset = false;
   uint32_t                  t_offset       = 0; ///< n-TimingAdvanceOffset
+  bool                      prach_nr_tdd   = false;
+
+  // In the absence of additional bandwidth parts, the initial and active grids are identical.
+  uint32_t initial_bwp_prb = 0;
+  uint32_t nof_dl_bwp      = 0;
+  uint32_t nof_ul_bwp      = 0;
+  uint32_t active_bwp_id   = 0;
 
   phy_cfg_nr_t() {}
 

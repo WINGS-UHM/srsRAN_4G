@@ -18,6 +18,7 @@
 #include "srsran/config.h"
 #include "srsran/phy/cfr/cfr.h"
 #include "srsran/phy/common/phy_common.h"
+#include "srsran/phy/common/phy_common_nr.h"
 #include "srsran/phy/dft/dft.h"
 
 /**
@@ -43,6 +44,8 @@ typedef struct SRSRAN_API {
   uint32_t         symbol_sz;        ///< Symbol size, forces a given symbol size for the number of PRB
   bool             keep_dc;          ///< If true, it does not remove the DC
   double           phase_compensation_hz; ///< Carrier frequency in Hz for phase compensation, set to 0 to disable
+  srsran_subcarrier_spacing_t nr_scs;     ///< Zero preserves the LTE and NR 15 kHz prefix layout.
+  float                       grid_offset; ///< Frequency-domain shift of the NR BWP in subcarriers, with DC included.
   srsran_cfr_cfg_t cfr_tx_cfg;            ///< Tx CFR configuration
 } srsran_ofdm_cfg_t;
 
@@ -53,7 +56,9 @@ typedef struct SRSRAN_API {
 typedef struct SRSRAN_API {
   srsran_ofdm_cfg_t cfg;
   srsran_dft_plan_t fft_plan;
-  srsran_dft_plan_t fft_plan_sf[2];
+  srsran_dft_plan_t fft_plan_sf[4]; ///< Two seven-symbol transforms for each of the two 60 kHz slot layouts.
+  uint32_t          nr_slot;        ///< Slot within the current subframe.
+  uint32_t          max_samples;
   uint32_t          max_prb;
   uint32_t          nof_symbols;
   uint32_t          nof_guards;
@@ -67,8 +72,9 @@ typedef struct SRSRAN_API {
   uint8_t           non_mbsfn_region;
   uint32_t          window_offset_n;
   cf_t*             shift_buffer;
+  cf_t*             half_bin; ///< Per-symbol mixer for a 60 kHz grid at a half-subcarrier offset.
   cf_t*             window_offset_buffer;
-  cf_t              phase_compensation[SRSRAN_MAX_NSYMB * SRSRAN_NOF_SLOTS_PER_SF];
+  cf_t              phase_compensation[4 * SRSRAN_NSYMB_PER_SLOT_NR];
   srsran_cfr_t      tx_cfr; ///< Tx CFR object
 } srsran_ofdm_t;
 
@@ -107,6 +113,9 @@ SRSRAN_API int srsran_ofdm_tx_set_prb(srsran_ofdm_t* q, srsran_cp_t cp, uint32_t
 SRSRAN_API int srsran_ofdm_rx_set_prb(srsran_ofdm_t* q, srsran_cp_t cp, uint32_t nof_prb);
 
 SRSRAN_API void srsran_ofdm_rx_free(srsran_ofdm_t* q);
+
+/// Select the normal CP layout and phase compensation for the next FR1 slot without replanning the DFT.
+SRSRAN_API void srsran_ofdm_set_nr_slot(srsran_ofdm_t* q, uint32_t slot_idx);
 
 SRSRAN_API void srsran_ofdm_rx_sf(srsran_ofdm_t* q);
 

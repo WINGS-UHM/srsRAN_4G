@@ -32,6 +32,10 @@ public:
   static const char*       name() { return "Cell Selection"; }
 
 private:
+  srsran::proc_outcome_t start_next_search();
+  std::vector<double>    ssb_candidates;
+  uint32_t               candidate_index = 0;
+
   srsran::proc_outcome_t handle_cell_search_result(const rrc_interface_phy_nr::cell_search_result_t& result);
 
   // conts
@@ -104,7 +108,7 @@ private:
   // const
   rrc_nr&                        rrc_handle;
   reconf_initiator_t             initiator;
-  asn1::rrc_nr::rrc_recfg_s      rrc_recfg;
+  uint8_t                        transaction_id = 0;
   asn1::rrc_nr::cell_group_cfg_s cell_group_cfg;
 };
 

@@ -31,15 +31,6 @@ sf_worker::sf_worker(srsran::phy_common_interface& common_,
   }
 }
 
-void sf_worker::update_cfg(uint32_t cc_idx, const srsran::phy_cfg_nr_t& new_cfg)
-{
-  if (cc_idx >= cc_workers.size()) {
-    return;
-  }
-
-  cc_workers[cc_idx]->update_cfg(new_cfg);
-}
-
 cf_t* sf_worker::get_buffer(uint32_t cc_idx, uint32_t antenna_idx)
 {
   if (cc_idx >= cc_workers.size()) {
@@ -59,6 +50,9 @@ void sf_worker::set_context(const srsran::phy_common_interface::worker_context_t
   logger.set_context(w_ctx.sf_idx);
   for (auto& w : cc_workers) {
     w->set_tti(w_ctx.sf_idx);
+  }
+  if (fft_size != 0) {
+    sf_len = srsran_slot_len_nr(w_ctx.sf_idx + tx_delay_slots(scs), scs, fft_size);
   }
   context.copy(w_ctx);
 }
@@ -80,20 +74,22 @@ void sf_worker::work_imp()
   if (prach_ptr != nullptr) {
     // PRACH is available, set buffer, transmit and return
     tx_buffer.set(phy_state.args.rf_channel_offset, prach_ptr);
-    tx_buffer.set_nof_samples(sf_len);
+    tx_buffer.set_nof_samples(prach_len);
 
     // Transmit NR PRACH
     common.worker_end(context, true, tx_buffer);
 
     // Reset PRACH pointer
     prach_ptr = nullptr;
+    prach_len = 0;
 
     return;
   }
 
-  // Perform UL processing
+  // Preserve the legacy 15 kHz continuous sample stream.
+  bool tx_enable = scs == srsran_subcarrier_spacing_15kHz;
   for (auto& w : cc_workers) {
-    w.get()->work_ul();
+    w->work_ul(tx_enable);
   }
 
   // Set Tx buffers
@@ -103,7 +99,7 @@ void sf_worker::work_imp()
   tx_buffer.set_nof_samples(sf_len);
 
   // Always call worker_end before returning
-  common.worker_end(context, true, tx_buffer);
+  common.worker_end(context, tx_enable, tx_buffer);
 
   // Tell the plotting thread to draw the plots
 #ifdef ENABLE_GUI
@@ -137,6 +133,14 @@ void sf_worker::set_prach(cf_t* prach_ptr_, float prach_power_)
 {
   prach_ptr   = prach_ptr_;
   prach_power = prach_power_;
+  prach_len   = sf_len;
+}
+
+void sf_worker::set_nr_prach(const cf_t* samples, uint32_t nof_samples)
+{
+  prach_ptr = cc_workers[0]->get_tx_buffer(0);
+  prach_len = nof_samples;
+  srsran_vec_cf_copy(prach_ptr, samples, nof_samples);
 }
 
 } // namespace nr
@@ -145,7 +149,7 @@ void sf_worker::set_prach(cf_t* prach_ptr_, float prach_power_)
 #ifdef ENABLE_GUI
 extern plot_scatter_t pconst_nr;
 extern bool           pconst_nr_ready;
-extern bool plot_quit;
+extern bool           plot_quit;
 #define SCATTER_PDSCH_PLOT_LEN 4000
 static cf_t tmp_pconst_nr[SRSRAN_NSYMB_PER_SLOT_NR * SRSRAN_NRE * SRSRAN_MAX_PRB_NR] = {};
 
@@ -153,7 +157,7 @@ static void* plot_thread_run(void* arg)
 {
   auto worker         = (srsue::nr::sf_worker*)arg;
   int  pdsch_re_count = 0;
-  
+
   // Fallback: in NR-SA, LTE never created the plot, so do it here once.
   if (!pconst_nr_ready) {
     sdrgui_init();

@@ -11,11 +11,11 @@ srsran_dci_cfg_nr_t phy_cfg_nr_t::get_dci_cfg() const
 {
   srsran_dci_cfg_nr_t dci_cfg = {};
 
-  // Assume BWP bandwidth equals full channel bandwidth
+  // DCI size alignment uses the initial BWP even when an additional BWP is active.
   dci_cfg.coreset0_bw       = pdcch.coreset_present[0] ? srsran_coreset_get_bw(&pdcch.coreset[0]) : 0;
-  dci_cfg.bwp_dl_initial_bw = carrier.nof_prb;
+  dci_cfg.bwp_dl_initial_bw = initial_bwp_prb ? initial_bwp_prb : carrier.nof_prb;
   dci_cfg.bwp_dl_active_bw  = carrier.nof_prb;
-  dci_cfg.bwp_ul_initial_bw = carrier.nof_prb;
+  dci_cfg.bwp_ul_initial_bw = dci_cfg.bwp_dl_initial_bw;
   dci_cfg.bwp_ul_active_bw  = carrier.nof_prb;
 
   // Iterate over all SS to select monitoring options
@@ -51,7 +51,7 @@ srsran_dci_cfg_nr_t phy_cfg_nr_t::get_dci_cfg() const
   dci_cfg.nof_rb_groups          = 0;
 
   // Format 0_1 specific configuration (for PUSCH only)
-  dci_cfg.nof_ul_bwp      = 0;
+  dci_cfg.nof_ul_bwp                     = nof_ul_bwp;
   dci_cfg.nof_ul_time_res = (pusch.nof_dedicated_time_ra > 0)
                                 ? pusch.nof_dedicated_time_ra
                                 : (pusch.nof_common_time_ra > 0) ? pusch.nof_common_time_ra : SRSRAN_MAX_NOF_TIME_RA;
@@ -69,7 +69,7 @@ srsran_dci_cfg_nr_t phy_cfg_nr_t::get_dci_cfg() const
   dci_cfg.pusch_dmrs_max_len             = pusch.dmrs_max_length;
 
   // Format 1_1 specific configuration (for PDSCH only)
-  dci_cfg.nof_dl_bwp      = 0;
+  dci_cfg.nof_dl_bwp             = nof_dl_bwp;
   dci_cfg.nof_dl_time_res = (pdsch.nof_dedicated_time_ra > 0)
                                 ? pdsch.nof_dedicated_time_ra
                                 : (pdsch.nof_common_time_ra > 0) ? pdsch.nof_common_time_ra : SRSRAN_MAX_NOF_TIME_RA;

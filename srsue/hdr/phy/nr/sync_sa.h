@@ -72,7 +72,7 @@ public:
 
   void add_ta_cmd_rar(uint32_t tti, uint32_t ta_cmd);
   void add_ta_cmd_new(uint32_t tti, uint32_t ta_cmd);
-  void add_ta_offset(uint32_t ta_offset);
+  bool set_config(const srsran::phy_cfg_nr_t& cfg);
 
 private:
   stack_interface_phy_nr*      stack = nullptr; ///< Stand-Alone RRC interface
@@ -82,21 +82,27 @@ private:
 
   // FSM that manages RRC commands for cell search/select/sync procedures
   std::mutex rrc_mutex;
+  srsran_carrier_nr_t active_carrier = {};
+  uint32_t            active_bwp_id  = 0;
+  std::mutex          dispatch_mutex; ///< Serialize active BWP changes with dispatch of a complete subframe.
   enum { PROC_IDLE = 0, PROC_SELECT_RUNNING, PROC_SEARCH_RUNNING } rrc_proc_state = PROC_IDLE;
   sync_state phy_state;
 
   std::atomic<bool>            running   = {false};
   cf_t*                        rx_buffer = nullptr;
-  double                       srate_hz  = 0; ///< Sampling rate in Hz
-  uint32_t                     slot_sz   = 0; ///< Subframe size (1-ms)
-  uint32_t                     tti       = 0;
+  double                                   srate_hz     = 0; ///< Sampling rate in Hz
+  uint32_t                                 sf_sz        = 0; ///< Subframe size (1 ms)
+  std::atomic<uint32_t>                    slots_per_sf = {1};
+  std::atomic<srsran_subcarrier_spacing_t> scs          = {srsran_subcarrier_spacing_15kHz};
+  std::atomic<uint32_t>                    n_ta_offset  = {0};
+  uint32_t                                 tti          = 0;
   srsran::tti_semaphore<void*> tti_semaphore;
   srsran::rf_timestamp_t       last_rx_time;
   std::atomic<bool>            is_pending_tx_end      = {false};
   uint32_t                     cell_search_nof_trials = 0;
-  const static uint32_t        cell_search_max_trials = 100;
+  uint32_t                                 cell_search_max_trials = 100;
   uint32_t                     sfn_sync_nof_trials    = 0;
-  const static uint32_t        sfn_sync_max_trials    = 100;
+  const static uint32_t                    sfn_sync_max_trials    = 200;
 
   cell_search::ret_t cs_ret;
   cell_search        searcher;

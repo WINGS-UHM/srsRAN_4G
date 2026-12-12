@@ -45,6 +45,13 @@ static uint32_t dmrs_pdcch_get_cinit(uint32_t slot_idx, uint32_t symbol_idx, uin
                              2UL * n_id);
 }
 
+// For a dedicated CORESET the first six-RB group starts on a common RB boundary (TS 38.331).
+// CORESET zero and the legacy grid with no BWP displacement use their existing sequence origins.
+static uint32_t dmrs_pdcch_sequence_offset(const srsran_carrier_nr_t* carrier, const srsran_coreset_t* coreset)
+{
+  return coreset->id == 0 ? 0 : SRSRAN_CEIL(carrier->start, 6U) * NOF_PILOTS_X_FREQ_RES;
+}
+
 static void dmrs_pdcch_put_symbol(const srsran_carrier_nr_t* carrier,
                                   const srsran_coreset_t*    coreset,
                                   const bool                 rb_mask[SRSRAN_MAX_PRB_NR],
@@ -56,7 +63,7 @@ static void dmrs_pdcch_put_symbol(const srsran_carrier_nr_t* carrier,
   // Initialise sequence for this symbol
   srsran_sequence_state_t sequence_state = {};
   srsran_sequence_state_init(&sequence_state, cinit);
-  uint32_t sequence_skip = 0; // Accumulates pilot locations to skip
+  uint32_t sequence_skip = dmrs_pdcch_sequence_offset(carrier, coreset);
 
   // CORESET Resource Block counter
   uint32_t rb_coreset_idx = 0;
@@ -273,7 +280,7 @@ srsran_dmrs_pdcch_extract(srsran_dmrs_pdcch_estimator_t* q, uint32_t cinit, cons
   srsran_sequence_state_init(&sequence_state, cinit);
 
   // Counter for skipping unused pilot locations
-  uint32_t sequence_skip = 0;
+  uint32_t sequence_skip = dmrs_pdcch_sequence_offset(&q->carrier, &q->coreset);
 
   // Counts enabled frequency domain resources
   uint32_t lse_count = 0;

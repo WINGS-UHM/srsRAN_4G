@@ -127,6 +127,7 @@ target_link_libraries(ssb_measure_test srsran_phy)
 
 add_executable(ssb_decode_test ssb_decode_test.c)
 target_link_libraries(ssb_decode_test srsran_phy)
+add_nr_test(ssb_decode_n78_mixed_scs ssb_decode_test -F 3550095000 -S 15 -f 3550080000 -s 30 -P C)
 
 add_executable(ssb_grid_test ssb_grid_test.c)
 target_link_libraries(ssb_grid_test srsran_phy)
