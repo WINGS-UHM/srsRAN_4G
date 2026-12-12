@@ -1,23 +1,5 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #ifndef SRSUE_NAS_TEST_COMMON
 #define SRSUE_NAS_TEST_COMMON
@@ -56,6 +38,8 @@ uint8_t activate_dedicated_eps_bearer_pdu[] = {0x27, 0x00, 0x00, 0x00, 0x00, 0x0
                                                0x01, 0x01, 0x07, 0x21, 0x31, 0x00, 0x03, 0x40, 0x08, 0xae,
                                                0x5d, 0x02, 0x00, 0xc2, 0x81, 0x34, 0x01, 0x4d};
 
+uint8_t detach_accept_pdu[] = {0x07, 0x46};
+
 uint8_t deactivate_eps_bearer_pdu[] = {0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x62, 0x00, 0xcd, 0x24};
 
 uint16 mcc = 61441;
@@ -92,12 +76,14 @@ public:
   void init(nas* nas_) { nas_ptr = nas_; }
   void write_sdu(unique_byte_buffer_t sdu)
   {
+    nof_sdus++;
     last_sdu_len = sdu->N_bytes;
     // printf("NAS generated SDU (len=%d):\n", sdu->N_bytes);
     // srsran_vec_fprint_byte(stdout, sdu->msg, sdu->N_bytes);
   }
   const char* get_rb_name(uint32_t lcid) { return "lcid"; }
   uint32_t    get_last_sdu_len() { return last_sdu_len; }
+  uint32_t    get_nof_sdus() { return nof_sdus; }
   void        reset() { last_sdu_len = 0; }
 
   bool plmn_search()
@@ -110,6 +96,7 @@ public:
   bool connection_request(srsran::establishment_cause_t cause, srsran::unique_byte_buffer_t sdu)
   {
     printf("NAS generated SDU (len=%d):\n", sdu->N_bytes);
+    nof_sdus++;
     last_sdu_len = sdu->N_bytes;
     srsran_vec_fprint_byte(stdout, sdu->msg, sdu->N_bytes);
     is_connected_flag = true;
@@ -130,6 +117,7 @@ private:
   uint32_t                        last_sdu_len;
   nas_interface_rrc::found_plmn_t plmns[nas_interface_rrc::MAX_FOUND_PLMNS];
   bool                            is_connected_flag = false;
+  uint32_t                        nof_sdus          = 0;
 };
 
 class rrc_nr_dummy : public rrc_nr_interface_nas_5g
@@ -217,7 +205,11 @@ class gw_dummy : public gw_interface_nas, public gw_interface_pdcp
   }
   void write_pdu(uint32_t lcid, unique_byte_buffer_t pdu) {}
   void write_pdu_mch(uint32_t lcid, srsran::unique_byte_buffer_t sdu) {}
-  void set_test_loop_mode(const test_loop_mode_state_t mode, const uint32_t ip_pdu_delay_ms = 0) {}
+  void set_test_loop_mode(const test_loop_mode_state_t       mode,
+                          const uint32_t                     ip_pdu_delay_ms = 0,
+                          const std::vector<lb_setup_drb_t>& lb_setup        = {})
+  {
+  }
 };
 
 } // namespace srsran

@@ -1,15 +1,6 @@
-/**
- *
- * \section COPYRIGHT
- *
- * Copyright 2014      Ben Wojtowicz
- *           2016-2020 Software Radio Systems Limited
- *
- * By using this file, you agree to the terms and conditions set
- * forth in the LICENSE file which can be found at the top level of
- * the distribution.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2014 Ben Wojtowicz
+// SPDX-FileCopyrightText: Copyright (C) 2016-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 /*******************************************************************************
                               INCLUDES
@@ -532,7 +523,7 @@ LIBLTE_ERROR_ENUM liblte_security_128_eia2(const uint8* key,
                                            uint32       count,
                                            uint8        bearer,
                                            uint8        direction,
-                                           uint8*       msg,
+                                           const uint8* msg,
                                            uint32       msg_len,
                                            uint8*       mac)
 {
@@ -910,13 +901,13 @@ LIBLTE_ERROR_ENUM liblte_security_decryption_eea1(uint8* key,
 
     Document Reference: 33.401 v13.1.0 Annex B.1.3
 *********************************************************************/
-LIBLTE_ERROR_ENUM liblte_security_encryption_eea2(uint8* key,
-                                                  uint32 count,
-                                                  uint8  bearer,
-                                                  uint8  direction,
-                                                  uint8* msg,
-                                                  uint32 msg_len,
-                                                  uint8* out)
+LIBLTE_ERROR_ENUM liblte_security_encryption_eea2(const uint8* key,
+                                                  uint32       count,
+                                                  uint8        bearer,
+                                                  uint8        direction,
+                                                  const uint8* msg,
+                                                  uint32       msg_len,
+                                                  uint8*       out)
 {
   LIBLTE_ERROR_ENUM err = LIBLTE_ERROR_INVALID_INPUTS;
   aes_context       ctx;
@@ -958,13 +949,13 @@ LIBLTE_ERROR_ENUM liblte_security_encryption_eea2(uint8* key,
 
     Document Reference: 33.401 v13.1.0 Annex B.1.3
 *********************************************************************/
-LIBLTE_ERROR_ENUM liblte_security_decryption_eea2(uint8* key,
-                                                  uint32 count,
-                                                  uint8  bearer,
-                                                  uint8  direction,
-                                                  uint8* ct,
-                                                  uint32 ct_len,
-                                                  uint8* out)
+LIBLTE_ERROR_ENUM liblte_security_decryption_eea2(const uint8* key,
+                                                  uint32       count,
+                                                  uint8        bearer,
+                                                  uint8        direction,
+                                                  const uint8* ct,
+                                                  uint32       ct_len,
+                                                  uint8*       out)
 {
   return liblte_security_encryption_eea2(key, count, bearer, direction, ct, ct_len, out);
 }

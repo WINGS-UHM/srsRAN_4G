@@ -1,23 +1,5 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #ifndef SRSRAN_PDCP_ENTITY_BASE_H
 #define SRSRAN_PDCP_ENTITY_BASE_H
@@ -78,9 +60,9 @@ public:
   void enable_integrity(srsran_direction_t direction = DIRECTION_TXRX)
   {
     // if either DL or UL is already enabled, both are enabled
-    if (integrity_direction == DIRECTION_TX && direction == DIRECTION_RX) {
-      integrity_direction = DIRECTION_TXRX;
-    } else if (integrity_direction == DIRECTION_RX && direction == DIRECTION_TX) {
+    if ((integrity_direction == DIRECTION_TX && direction == DIRECTION_RX) ||
+        (integrity_direction == DIRECTION_RX && direction == DIRECTION_TX) ||
+        (integrity_direction == DIRECTION_TXRX && direction != DIRECTION_NONE)) {
       integrity_direction = DIRECTION_TXRX;
     } else {
       integrity_direction = direction;
@@ -91,14 +73,26 @@ public:
   void enable_encryption(srsran_direction_t direction = DIRECTION_TXRX)
   {
     // if either DL or UL is already enabled, both are enabled
-    if (encryption_direction == DIRECTION_TX && direction == DIRECTION_RX) {
-      encryption_direction = DIRECTION_TXRX;
-    } else if (encryption_direction == DIRECTION_RX && direction == DIRECTION_TX) {
+    if ((encryption_direction == DIRECTION_TX && direction == DIRECTION_RX) ||
+        (encryption_direction == DIRECTION_RX && direction == DIRECTION_TX) ||
+        (encryption_direction == DIRECTION_TXRX && direction != DIRECTION_NONE)) {
       encryption_direction = DIRECTION_TXRX;
     } else {
       encryption_direction = direction;
     }
     logger.debug("Enabled encryption. LCID=%d, encryption=%s", lcid, srsran_direction_text[integrity_direction]);
+  }
+
+  // For LTE SRBs, verify the MAC-I of received PDUs while the RX integrity check is off. Put the result in the PDU
+  // metadata and deliver the PDU also when the check fails.
+  void enable_rx_integrity_report()
+  {
+    if (!is_srb() || cfg.rat != srsran_rat_t::lte) {
+      logger.error("RX integrity report is only supported for LTE SRBs. LCID=%d", lcid);
+      return;
+    }
+    rx_integrity_report = true;
+    logger.debug("Enabled RX integrity report. LCID=%d", lcid);
   }
 
   void enable_security_timed(srsran_direction_t direction, uint32_t sn)
@@ -152,6 +146,7 @@ protected:
   uint32_t           lcid                 = 0;
   srsran_direction_t integrity_direction  = DIRECTION_NONE;
   srsran_direction_t encryption_direction = DIRECTION_NONE;
+  bool               rx_integrity_report  = false;
 
   int32_t enable_security_tx_sn = -1; // TX SN at which security will be enabled
   int32_t enable_security_rx_sn = -1; // RX SN at which security will be enabled

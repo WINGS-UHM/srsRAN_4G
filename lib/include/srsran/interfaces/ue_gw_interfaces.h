@@ -1,29 +1,12 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #ifndef SRSRAN_UE_GW_INTERFACES_H
 #define SRSRAN_UE_GW_INTERFACES_H
 
 #include "srsran/asn1/liblte_mme.h"
 #include "srsran/common/byte_buffer.h"
+#include <vector>
 
 namespace srsue {
 
@@ -57,12 +40,21 @@ public:
     TEST_LOOP_MODE_C_ACTIVE
   } test_loop_mode_state_t;
 
+  /// LB setup of a DRB in UE test loop mode A (TS 36.509 Sec. 6.1)
+  struct lb_setup_drb_t {
+    uint32_t drb_id;           ///< DRB identity (1..32)
+    uint32_t ul_pdcp_sdu_size; ///< UL PDCP SDU size in bits
+  };
+
   /**
-   * Updates the test loop mode. The IP delay parameter is only valid for Mode B.
+   * Updates the test loop mode. The IP delay parameter is only valid for Mode B, the LB setup only for Mode A.
    * @param mode
    * @param ip_pdu_delay_ms The PDU delay in ms
+   * @param lb_setup The LB setup list, an empty list means no scaling of the UL PDCP SDUs on all DRBs
    */
-  virtual void set_test_loop_mode(const test_loop_mode_state_t mode, const uint32_t ip_pdu_delay_ms = 0) = 0;
+  virtual void set_test_loop_mode(const test_loop_mode_state_t       mode,
+                                  const uint32_t                     ip_pdu_delay_ms = 0,
+                                  const std::vector<lb_setup_drb_t>& lb_setup        = {}) = 0;
 };
 
 class gw_interface_rrc

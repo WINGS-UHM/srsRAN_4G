@@ -1,27 +1,10 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "srsran/common/bcd_helpers.h"
 #include "srsran/common/security.h"
 #include "srsran/common/string_helpers.h"
+#include <algorithm>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -230,6 +213,24 @@ void nas::timer_expired(uint32_t timeout_id)
   } else if (timeout_id == t3411.id()) {
     // In order to allow reattaching the UE, we switch into EMM_STATE_DEREGISTERED straight
     enter_emm_deregistered(emm_state_t::deregistered_substate_t::plmn_search);
+  } else if (timeout_id == t3421.id()) {
+    // Section 5.5.2.2.4 case c)
+    if (state.get_state() != emm_state_t::state_t::deregistered_initiated) {
+      logger.debug("Ignoring expiry of T3421 in state %s", state.get_full_state_text().c_str());
+      detach_attempt_counter = 0;
+      return;
+    }
+    detach_attempt_counter++;
+    if (detach_attempt_counter < max_detach_attempts) {
+      logger.warning("Timer T3421 expired after detach attempt %d/%d: retransmitting detach request",
+                     detach_attempt_counter,
+                     max_detach_attempts);
+      send_detach_request(false);
+    } else {
+      logger.warning("Timer T3421 expired. Maximum attempts reached. Detaching locally");
+      detach_attempt_counter = 0;
+      enter_emm_deregistered(emm_state_t::deregistered_substate_t::null);
+    }
   } else if (timeout_id == reattach_timer.id()) {
     logger.warning("Reattach timer expired: trying to attach again");
     start_attach_request(srsran::establishment_cause_t::mo_sig);
@@ -566,6 +567,9 @@ void nas::write_pdu(uint32_t lcid, unique_byte_buffer_t pdu)
       break;
     case LIBLTE_MME_MSG_TYPE_DETACH_REQUEST:
       parse_detach_request(lcid, std::move(pdu));
+      break;
+    case LIBLTE_MME_MSG_TYPE_DETACH_ACCEPT:
+      parse_detach_accept(lcid, std::move(pdu));
       break;
     case LIBLTE_MME_MSG_TYPE_ACTIVATE_DEDICATED_EPS_BEARER_CONTEXT_REQUEST:
       parse_activate_dedicated_eps_bearer_context_request(lcid, std::move(pdu));
@@ -1336,6 +1340,10 @@ void nas::parse_detach_request(uint32_t lcid, unique_byte_buffer_t pdu)
     case emm_state_t::state_t::service_request_initiated: // intentional fall-through to complete detach procedure
     case emm_state_t::state_t::deregistered_initiated:    // intentional fall-through to complete detach procedure
     case emm_state_t::state_t::registered:
+      // abort a UE initiated detach procedure (Sec. 5.5.2.2.4 case e)
+      t3421.stop();
+      detach_attempt_counter = 0;
+
       // send accept and leave state
       send_detach_accept();
 
@@ -1354,6 +1362,24 @@ void nas::parse_detach_request(uint32_t lcid, unique_byte_buffer_t pdu)
       logger.warning("Received detach request in invalid state (%s)", state.get_full_state_text().c_str());
       break;
   }
+}
+
+void nas::parse_detach_accept(uint32_t lcid, unique_byte_buffer_t pdu)
+{
+  LIBLTE_MME_DETACH_ACCEPT_MSG_STRUCT detach_accept;
+  liblte_mme_unpack_detach_accept_msg((LIBLTE_BYTE_MSG_STRUCT*)pdu.get(), &detach_accept);
+  ctxt_base.rx_count++;
+
+  if (state.get_state() != emm_state_t::state_t::deregistered_initiated) {
+    logger.warning("Received detach accept in invalid state (%s)", state.get_full_state_text().c_str());
+    return;
+  }
+
+  // Section 5.5.2.2.2
+  logger.info("Received detach accept");
+  t3421.stop();
+  detach_attempt_counter = 0;
+  enter_emm_deregistered(emm_state_t::deregistered_substate_t::null);
 }
 
 void nas::parse_activate_dedicated_eps_bearer_context_request(uint32_t lcid, unique_byte_buffer_t pdu)
@@ -1490,9 +1516,19 @@ void nas::parse_close_ue_test_loop(uint32_t lcid, unique_byte_buffer_t pdu)
   LIBLTE_MME_UE_TEST_LOOP_MODE_ENUM mode = static_cast<LIBLTE_MME_UE_TEST_LOOP_MODE_ENUM>(pdu->msg[8]);
   logger.info("Received Close UE test loop for %s", liblte_ue_test_loop_mode_text[mode]);
   switch (mode) {
-    case LIBLTE_MME_UE_TEST_LOOP_MODE_A:
-      gw->set_test_loop_mode(gw_interface_nas::TEST_LOOP_MODE_A_ACTIVE);
+    case LIBLTE_MME_UE_TEST_LOOP_MODE_A: {
+      // UE test loop mode A LB setup (TS 36.509 Sec. 6.1), list of 3 octet LB setup DRB IEs
+      std::vector<gw_interface_nas::lb_setup_drb_t> lb_setup;
+      uint32_t                                      iel = pdu->N_bytes > 9 ? pdu->msg[9] : 0;
+      for (uint32_t i = 10; i + 3 <= std::min(pdu->N_bytes, 10 + iel); i += 3) {
+        gw_interface_nas::lb_setup_drb_t lb = {};
+        lb.ul_pdcp_sdu_size                 = (pdu->msg[i] << 8U) | pdu->msg[i + 1];
+        lb.drb_id                           = (pdu->msg[i + 2] & 0x1fU) + 1;
+        lb_setup.push_back(lb);
+      }
+      gw->set_test_loop_mode(gw_interface_nas::TEST_LOOP_MODE_A_ACTIVE, 0, lb_setup);
       break;
+    }
     case LIBLTE_MME_UE_TEST_LOOP_MODE_B:
       gw->set_test_loop_mode(gw_interface_nas::TEST_LOOP_MODE_B_ACTIVE, pdu->msg[9] * 1000);
       break;

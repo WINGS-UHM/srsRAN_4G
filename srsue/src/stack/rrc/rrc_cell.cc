@@ -1,23 +1,5 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "srsue/hdr/stack/rrc/rrc_cell.h"
 
@@ -505,12 +487,12 @@ bool meas_cell_list<T>::process_new_cell_meas(const std::vector<phy_meas_t>&    
       neighbour_added |= add_meas_cell(m);
     }
 
-    logger.info("MEAS:  New measurement %s cell: earfcn=%d, pci=%d, rsrp=%.2f dBm, cfo=%+.1f Hz",
-                is_serving_cell ? "serving" : "neighbour",
-                m.earfcn,
-                m.pci,
-                m.rsrp,
-                m.cfo_hz);
+    logger.debug("MEAS:  New measurement %s cell: earfcn=%d, pci=%d, rsrp=%.2f dBm, cfo=%+.1f Hz",
+                 is_serving_cell ? "serving" : "neighbour",
+                 m.earfcn,
+                 m.pci,
+                 m.rsrp,
+                 m.cfo_hz);
   }
   return neighbour_added;
 }

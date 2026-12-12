@@ -1,23 +1,5 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #ifndef SRSUE_TTCN3_UE_H
 #define SRSUE_TTCN3_UE_H
@@ -73,13 +55,17 @@ public:
   int apply_traffic_flow_template(const uint8_t&                                 eps_bearer_id,
                                   const LIBLTE_MME_TRAFFIC_FLOW_TEMPLATE_STRUCT* tft);
 
-  void set_test_loop_mode(const test_loop_mode_state_t mode, const uint32_t ip_pdu_delay_ms_ = 0);
+  void set_test_loop_mode(const test_loop_mode_state_t       mode,
+                          const uint32_t                     ip_pdu_delay_ms_ = 0,
+                          const std::vector<lb_setup_drb_t>& lb_setup_        = {});
 
   void timer_expired(uint32_t timeout_id);
 
   void send_queued_data();
 
   void loop_back_pdu_with_tft(srsran::unique_byte_buffer_t pdu);
+
+  void loop_back_pdu_mode_a(uint32_t lcid, srsran::unique_byte_buffer_t pdu);
 
 private:
   std::unique_ptr<lte_ttcn3_phy> phy;
@@ -92,6 +78,7 @@ private:
   srsran::timer_handler::unique_timer                            pdu_delay_timer;
   block_queue<srsran::unique_byte_buffer_t>                      pdu_queue; // PDU for UL data
   tft_pdu_matcher                                                tft_matcher;
+  std::vector<lb_setup_drb_t>                                    lb_setup; // LB setup of test loop mode A
 
   int default_eps_bearer_id = -1;
 

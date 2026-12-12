@@ -1,23 +1,6 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 /******************************************************************************
  * File:        ue_stack.h
  * Description: L2/L3 LTE stack class.
@@ -188,6 +171,9 @@ public:
   // Interface for GW
   void write_sdu(uint32_t eps_bearer_id, srsran::unique_byte_buffer_t sdu) final;
   bool has_active_radio_bearer(uint32_t eps_bearer_id) final;
+
+  // Returns the EPS bearer mapped to a LCID, e.g. for the UE test loop
+  ue_bearer_manager::radio_bearer_t get_lcid_bearer(uint32_t lcid) { return bearers.get_lcid_bearer(lcid); }
 
   // Interface for RRC
   tti_point get_current_tti() final { return current_tti; }

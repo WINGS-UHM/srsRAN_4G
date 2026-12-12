@@ -1,23 +1,5 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #ifndef SRSENB_TEST_HELPERS_H
 #define SRSENB_TEST_HELPERS_H
@@ -87,6 +69,13 @@ public:
     std::vector<asn1::s1ap::erab_admitted_item_s> admitted_bearers;
     std::vector<asn1::s1ap::erab_item_s>          not_admitted_bearers;
   } last_ho_req_ack;
+  uint16_t last_released_rnti = 0;
+
+  bool user_release(uint16_t rnti, asn1::s1ap::cause_radio_network_e cause_radio) override
+  {
+    last_released_rnti = rnti;
+    return true;
+  }
 
   bool send_ho_required(uint16_t                     rnti,
                         uint32_t                     target_eci,
@@ -129,8 +118,9 @@ public:
     srsran::unique_byte_buffer_t sdu;
   } last_sdu;
   struct lcid_cfg_t {
-    bool                         enable_integrity  = false;
-    bool                         enable_encryption = false;
+    srsran::srsran_direction_t   integrity_direction = srsran::DIRECTION_NONE;
+    bool                         rx_integrity_report = false;
+    bool                         enable_encryption   = false;
     srsran::pdcp_lte_state_t     state{};
     srsran::as_security_config_t sec_cfg{};
   };
@@ -147,7 +137,18 @@ public:
     bearers[rnti][lcid].state = state;
     return true;
   }
-  void enable_integrity(uint16_t rnti, uint32_t lcid) override { bearers[rnti][lcid].enable_integrity = true; }
+  void enable_integrity(uint16_t rnti, uint32_t lcid) override
+  {
+    bearers[rnti][lcid].integrity_direction = srsran::DIRECTION_TXRX;
+  }
+  void enable_integrity(uint16_t rnti, uint32_t lcid, srsran::srsran_direction_t direction) override
+  {
+    bearers[rnti][lcid].integrity_direction = direction;
+  }
+  void enable_rx_integrity_report(uint16_t rnti, uint32_t lcid) override
+  {
+    bearers[rnti][lcid].rx_integrity_report = true;
+  }
   void enable_encryption(uint16_t rnti, uint32_t lcid) override { bearers[rnti][lcid].enable_encryption = true; }
   void config_security(uint16_t rnti, uint32_t lcid, const srsran::as_security_config_t& sec_cfg_) override
   {
@@ -230,6 +231,7 @@ bool unpack_asn1(ASN1Type& asn1obj, srsran::const_byte_span pdu)
   return true;
 }
 
+int bring_rrc_to_security_mode_state(srsenb::rrc& rrc, srsran::timer_handler& timers, uint16_t rnti);
 int bring_rrc_to_reconf_state(srsenb::rrc& rrc, srsran::timer_handler& timers, uint16_t rnti);
 
 } // namespace test_helpers

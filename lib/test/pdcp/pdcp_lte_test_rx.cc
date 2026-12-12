@@ -1,23 +1,6 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 #include "pdcp_lte_test.h"
 #include <numeric>
 
@@ -182,6 +165,98 @@ int test_rx_control_pdu(srslog::basic_logger& logger)
   return SRSRAN_SUCCESS;
 }
 
+/*
+ * RX Test: SRB entity with integrity and encryption in both directions.
+ * Enabling only the TX direction keeps the RX integrity check and the RX deciphering.
+ */
+int test_rx_security_stays_enabled(srslog::basic_logger& logger)
+{
+  srsran::unique_byte_buffer_t tst_sdu1 = srsran::make_byte_buffer();
+  tst_sdu1->append_bytes(sdu1, sizeof(sdu1));
+
+  std::vector<pdcp_test_event_t> pdus =
+      gen_expected_pdus_vector(tst_sdu1, {0, 1}, srsran::PDCP_SN_LEN_5, srsran::PDCP_RB_IS_SRB, sec_cfg, logger);
+  // Corrupt the MAC-I of the second PDU.
+  pdus[1].pkt->msg[pdus[1].pkt->N_bytes - 1] ^= 0xff;
+
+  srsran::pdcp_config_t    cfg_rx = {1,
+                                     srsran::PDCP_RB_IS_SRB,
+                                     srsran::SECURITY_DIRECTION_DOWNLINK,
+                                     srsran::SECURITY_DIRECTION_UPLINK,
+                                     srsran::PDCP_SN_LEN_5,
+                                     srsran::pdcp_t_reordering_t::ms500,
+                                     srsran::pdcp_discard_timer_t::infinity,
+                                     false,
+                                     srsran::srsran_rat_t::lte};
+  pdcp_lte_test_helper     pdcp_hlp_rx(cfg_rx, sec_cfg, logger);
+  srsran::pdcp_entity_lte* pdcp_rx = &pdcp_hlp_rx.pdcp;
+  rrc_dummy*               rrc_rx  = &pdcp_hlp_rx.rrc;
+  pdcp_rx->enable_integrity(srsran::DIRECTION_TX);
+  pdcp_rx->enable_encryption(srsran::DIRECTION_TX);
+
+  // The entity deciphers the PDU with a valid MAC-I and delivers it.
+  pdcp_rx->write_pdu(std::move(pdus[0].pkt));
+  TESTASSERT(rrc_rx->rx_count == 1);
+  TESTASSERT(compare_two_packets(tst_sdu1, rrc_rx->last_pdu) == 0);
+
+  // The entity drops the PDU with an invalid MAC-I.
+  pdcp_rx->write_pdu(std::move(pdus[1].pkt));
+  TESTASSERT(rrc_rx->rx_count == 1);
+
+  return SRSRAN_SUCCESS;
+}
+
+/*
+ * RX Test: SRB entity in RX integrity report mode, with integrity in the TX direction only.
+ * The entity delivers every PDU and marks a valid MAC-I in the PDU metadata.
+ */
+int test_rx_integrity_report(srslog::basic_logger& logger)
+{
+  srsran::unique_byte_buffer_t tst_sdu1 = srsran::make_byte_buffer();
+  tst_sdu1->append_bytes(sdu1, sizeof(sdu1));
+
+  // The UE sends the PDUs with integrity protection and without ciphering.
+  srsran::as_security_config_t sec_cfg_no_cipher = sec_cfg;
+  sec_cfg_no_cipher.cipher_algo                  = srsran::CIPHERING_ALGORITHM_ID_EEA0;
+  std::vector<pdcp_test_event_t> pdus            = gen_expected_pdus_vector(
+      tst_sdu1, {0, 1}, srsran::PDCP_SN_LEN_5, srsran::PDCP_RB_IS_SRB, sec_cfg_no_cipher, logger);
+  // Corrupt the MAC-I of the second PDU.
+  pdus[1].pkt->msg[pdus[1].pkt->N_bytes - 1] ^= 0xff;
+
+  srsran::pdcp_config_t   cfg_rx = {1,
+                                    srsran::PDCP_RB_IS_SRB,
+                                    srsran::SECURITY_DIRECTION_DOWNLINK,
+                                    srsran::SECURITY_DIRECTION_UPLINK,
+                                    srsran::PDCP_SN_LEN_5,
+                                    srsran::pdcp_t_reordering_t::ms500,
+                                    srsran::pdcp_discard_timer_t::infinity,
+                                    false,
+                                    srsran::srsran_rat_t::lte};
+  rlc_dummy               rlc(logger);
+  rrc_dummy               rrc(logger);
+  gw_dummy                gw(logger);
+  srsue::stack_test_dummy stack;
+  srsran::pdcp_entity_lte pdcp_rx(&rlc, &rrc, &gw, &stack.task_sched, logger, 0);
+  pdcp_rx.configure(cfg_rx);
+  pdcp_rx.config_security(sec_cfg_no_cipher);
+  pdcp_rx.enable_integrity(srsran::DIRECTION_TX);
+  pdcp_rx.enable_rx_integrity_report();
+
+  // The entity delivers the PDU with a valid MAC-I and marks it as verified.
+  pdcp_rx.write_pdu(std::move(pdus[0].pkt));
+  TESTASSERT(rrc.rx_count == 1);
+  TESTASSERT(rrc.last_pdu->md.integrity_verified);
+  TESTASSERT(compare_two_packets(tst_sdu1, rrc.last_pdu) == 0);
+
+  // The entity delivers the PDU with an invalid MAC-I and marks it as not verified.
+  pdcp_rx.write_pdu(std::move(pdus[1].pkt));
+  TESTASSERT(rrc.rx_count == 2);
+  TESTASSERT(not rrc.last_pdu->md.integrity_verified);
+  TESTASSERT(compare_two_packets(tst_sdu1, rrc.last_pdu) == 0);
+
+  return SRSRAN_SUCCESS;
+}
+
 // Setup all tests
 int run_all_tests()
 {
@@ -192,6 +267,8 @@ int run_all_tests()
 
   TESTASSERT(test_rx_all(logger) == 0);
   TESTASSERT(test_rx_control_pdu(logger) == 0);
+  TESTASSERT(test_rx_security_stays_enabled(logger) == 0);
+  TESTASSERT(test_rx_integrity_report(logger) == 0);
 
   return 0;
 }

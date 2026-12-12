@@ -1,23 +1,5 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "srsenb/hdr/stack/upper/pdcp.h"
 #include "srsenb/hdr/common/common_enb.h"
@@ -119,6 +101,16 @@ void pdcp::config_security(uint16_t rnti, uint32_t lcid, const srsran::as_securi
 void pdcp::enable_integrity(uint16_t rnti, uint32_t lcid)
 {
   users[rnti].pdcp->enable_integrity(lcid, srsran::DIRECTION_TXRX);
+}
+
+void pdcp::enable_integrity(uint16_t rnti, uint32_t lcid, srsran::srsran_direction_t direction)
+{
+  users[rnti].pdcp->enable_integrity(lcid, direction);
+}
+
+void pdcp::enable_rx_integrity_report(uint16_t rnti, uint32_t lcid)
+{
+  users[rnti].pdcp->enable_rx_integrity_report(lcid);
 }
 
 void pdcp::enable_encryption(uint16_t rnti, uint32_t lcid)

@@ -1,23 +1,5 @@
-/**
- * Copyright 2013-2023 Software Radio Systems Limited
- *
- * This file is part of srsRAN.
- *
- * srsRAN is free software: you can redistribute it and/or modify
- * it under the terms of the GNU Affero General Public License as
- * published by the Free Software Foundation, either version 3 of
- * the License, or (at your option) any later version.
- *
- * srsRAN is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU Affero General Public License for more details.
- *
- * A copy of the GNU Affero General Public License can be found in
- * the LICENSE file in the top-level directory of this distribution
- * and at http://www.gnu.org/licenses/.
- *
- */
+// SPDX-FileCopyrightText: Copyright (C) 2013-2026 Software Radio Systems Limited
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "test_helpers.h"
 #include "srsenb/hdr/enb.h"
@@ -97,7 +79,7 @@ int parse_default_cfg(srsenb::all_args_t* args, rrc_cfg_t* rrc_cfg, phy_cfg_t* p
   return enb_conf_sections::parse_cfg_files(args, rrc_cfg, rrc_nr_cfg, phy_cfg);
 }
 
-int bring_rrc_to_reconf_state(srsenb::rrc& rrc, srsran::timer_handler& timers, uint16_t rnti)
+int bring_rrc_to_security_mode_state(srsenb::rrc& rrc, srsran::timer_handler& timers, uint16_t rnti)
 {
   srsran::unique_byte_buffer_t pdu;
 
@@ -151,9 +133,19 @@ int bring_rrc_to_reconf_state(srsenb::rrc& rrc, srsran::timer_handler& timers, u
   timers.step_all();
   rrc.tti_clock();
 
-  // Send SecurityModeComplete
+  return SRSRAN_SUCCESS;
+}
+
+int bring_rrc_to_reconf_state(srsenb::rrc& rrc, srsran::timer_handler& timers, uint16_t rnti)
+{
+  TESTASSERT(bring_rrc_to_security_mode_state(rrc, timers, rnti) == SRSRAN_SUCCESS);
+
+  srsran::unique_byte_buffer_t pdu;
+
+  // Send SecurityModeComplete with a valid MAC-I
   uint8_t sec_mode_complete[] = {0x28, 0x00};
   copy_msg_to_buffer(pdu, sec_mode_complete);
+  pdu->md.integrity_verified = true;
   rrc.write_pdu(rnti, 1, std::move(pdu));
   timers.step_all();
   rrc.tti_clock();
