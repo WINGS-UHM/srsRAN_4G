@@ -114,7 +114,8 @@ static int test_grid()
   }
   uint32_t bounded = sim.buffer_state(4, 0);
   TESTASSERT(bounded > 0);
-  sim.step(1, 4, 0x4602, carrier, duplex);
+  sim.step(1000, 4, 0x4602, carrier, duplex);
+  sim.step(1001, 4, 0x4602, carrier, duplex);
   TESTASSERT(sim.buffer_state(4, 0) == bounded);
   carrier.nof_prb = 24;
   sim.step(0, 4, 0x4602, carrier, duplex);
@@ -167,6 +168,36 @@ static int test_reporting_interval()
   sim.step(1760, 4, 0x4602, carrier, duplex);
   auto m = sim.take_metrics();
   TESTASSERT(m.pusch_slots == 0 && m.encoded == 0);
+  return SRSRAN_SUCCESS;
+}
+
+static int test_radio_clock_change()
+{
+  data_sim_nr        sim;
+  data_sim_nr_args_t args;
+  auto               carrier = make_carrier();
+  auto               duplex  = make_duplex();
+  args.percent               = 25;
+  TESTASSERT(sim.init(args));
+
+  // The synchronizer can repeat the last known subframe while reacquiring the signal.
+  sim.step(1, 4, 0x4601, carrier, duplex);
+  uint32_t demand = sim.buffer_state(4, 0);
+  TESTASSERT(demand > 0);
+  sim.step(1, 4, 0x4601, carrier, duplex);
+  TESTASSERT(sim.buffer_state(4, 0) == demand);
+
+  // Resynchronize without changing the C-RNTI. Neither demand nor pending grants carry over.
+  sim.grant(2003, 51, 14, 4612, 0, 4609, false);
+  sim.step(5000, 4, 0x4601, carrier, duplex);
+  TESTASSERT(sim.buffer_state(4, 0) == 0);
+  sim.step(5001, 4, 0x4601, carrier, duplex);
+  TESTASSERT(sim.buffer_state(4, 0) == demand);
+  sim.grant(10003, 51, 14, 4612, 0, 4609, false);
+  TESTASSERT(sim.buffer_state(4, 0) == 0);
+  auto m = sim.take_metrics();
+  TESTASSERT(m.duration_ms == 2 && m.ul_slots == 1 && m.pusch_slots == 1 && m.granted == 51 * 14);
+  TESTASSERT(sim.take_metrics().pusch_slots == 0);
   return SRSRAN_SUCCESS;
 }
 
@@ -229,6 +260,7 @@ int main()
   TESTASSERT(test_modes() == SRSRAN_SUCCESS);
   TESTASSERT(test_grid() == SRSRAN_SUCCESS);
   TESTASSERT(test_reporting_interval() == SRSRAN_SUCCESS);
+  TESTASSERT(test_radio_clock_change() == SRSRAN_SUCCESS);
   TESTASSERT(test_adaptive_recovery() == SRSRAN_SUCCESS);
   TESTASSERT(test_full_buffer() == SRSRAN_SUCCESS);
   return SRSRAN_SUCCESS;

@@ -79,8 +79,17 @@ bool data_sim_nr::step(uint32_t                         tti,
   }
 
   std::lock_guard<std::mutex> lock(mutex);
-  if (lcid != lcid_ || rnti != rnti_ || nof_prb != carrier.nof_prb ||
-      slots_per_ms != SRSRAN_NSLOTS_PER_SF_NR(carrier.scs)) {
+
+  const bool same_grid = lcid == lcid_ && rnti == rnti_ && nof_prb == carrier.nof_prb &&
+                         slots_per_ms == SRSRAN_NSLOTS_PER_SF_NR(carrier.scs);
+  const uint32_t expected_tti = TTI_ADD(window_start_tti, metrics.duration_ms);
+  if (same_grid && tti == TTI_SUB(expected_tti, 1)) {
+    // Do not count the last synchronized subframe more than once.
+    return false;
+  }
+  // The stack already fills in ordinary TTI jumps. A remaining discontinuity
+  // starts a new radio interval, including when the same cell is reacquired.
+  if (!same_grid || tti != expected_tti) {
     nof_prb          = carrier.nof_prb;
     slots_per_ms     = SRSRAN_NSLOTS_PER_SF_NR(carrier.scs);
     rnti             = rnti_;
