@@ -8,6 +8,7 @@
 #include "srsran/interfaces/ue_rrc_interfaces.h"
 #include "srsran/mac/mac_rar_pdu_nr.h"
 #include "srsue/hdr/stack/mac_nr/proc_ra_nr.h"
+#include <unistd.h>
 
 namespace srsue {
 
@@ -44,6 +45,7 @@ int mac_nr::init(const mac_nr_args_t&  args_,
   if (!data_sim.init(args.data_sim)) {
     return SRSRAN_ERROR;
   }
+  data_sim_announced = false;
 
   // Create Stack task dispatch queue
   stack_task_dispatch_queue = task_sched.make_task_queue();
@@ -123,11 +125,29 @@ void mac_nr::step_data_sim(uint32_t tti, uint32_t lcid, const srsran::phy_cfg_nr
                                                [lcid](const auto& lc) { return lc.lcid == lcid; })) {
     lcid = 0;
   }
-  if (!data_sim.step(tti, lcid, get_crnti(), cfg.carrier, cfg.duplex)) {
+  bool report_ready = data_sim.step(tti, lcid, get_crnti(), cfg.carrier, cfg.duplex);
+  // The serving cell's uplink pattern is known at activation. Do not repeat the banner on resynchronization.
+  if (!data_sim_announced && data_sim.active()) {
+    double rate_mbps = args.data_sim.estimate_mbps(cfg.carrier, cfg.duplex);
+    if (rate_mbps > 0) {
+      bool color = isatty(STDOUT_FILENO);
+      srsran::console("%s[INFO] [UE-DATA]%s mode = %s, target = %u%%, estimated = %.2f Mbps\n",
+                      color ? "\033[32m" : "",
+                      color ? "\033[0m" : "",
+                      args.data_sim.mode_name(),
+                      args.data_sim.percent,
+                      rate_mbps);
+      data_sim_announced = true;
+    }
+  }
+  if (!report_ready) {
     return;
   }
 
   auto m = data_sim.take_metrics();
+  if (!logger.info.enabled()) {
+    return;
+  }
   // Report in radio time even when a simulated cell is running slower than real time.
   std::string report = fmt::format(
       "NR data_sim mode={} target={}% granted={:.1f}% slots={}/{} avg_prb={:.1f} retx={} padding={} B rlc={} B "
@@ -147,7 +167,6 @@ void mac_nr::step_data_sim(uint32_t tti, uint32_t lcid, const srsran::phy_cfg_nr
       m.encoded ? m.encode_ns / (1000.0 * m.encoded) : 0,
       m.duration_ms);
   logger.info("%s", report.c_str());
-  srsran::console("%s\n", report.c_str());
 }
 
 void mac_nr::run_tti(const uint32_t tti)

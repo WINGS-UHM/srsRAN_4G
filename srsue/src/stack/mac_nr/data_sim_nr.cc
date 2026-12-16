@@ -10,6 +10,13 @@
 
 namespace srsue {
 
+// Use the same one-layer 64-QAM estimate for the initial BSR and the startup rate.
+static uint32_t estimate_full_slot_tbs(uint32_t nof_prb)
+{
+  uint32_t re = nof_prb * (SRSRAN_NSYMB_PER_SLOT_NR * SRSRAN_NRE - 36); // 36 DM-RS REs per PRB.
+  return srsran_ra_nr_tbs(re, 1.0, 948.0 / 1024, 6, 1);
+}
+
 bool data_sim_nr_args_t::set_mode(const std::string& name)
 {
   if (name == "exclusive") {
@@ -35,6 +42,24 @@ const char* data_sim_nr_args_t::mode_name() const
       return "additive";
   }
   return "invalid";
+}
+
+double data_sim_nr_args_t::estimate_mbps(const srsran_carrier_nr_t&       carrier,
+                                         const srsran_duplex_config_nr_t& duplex) const
+{
+  if (percent == 0 || carrier.nof_prb == 0 || carrier.nof_prb > SRSRAN_MAX_PRB_NR ||
+      carrier.scs > SRSRAN_NR_MAX_NUMEROLOGY) {
+    return 0;
+  }
+
+  // Two radio frames cover both TDD patterns. Weight partial uplink slots by their symbol count.
+  constexpr uint32_t duration_ms = 2 * SRSRAN_NOF_SF_X_FRAME;
+  uint32_t           ul_symbols  = 0;
+  for (uint32_t slot = 0; slot < duration_ms * SRSRAN_NSLOTS_PER_SF_NR(carrier.scs); ++slot) {
+    ul_symbols += srsran_duplex_nr_ul_symbols(&duplex, carrier.scs, slot);
+  }
+  double full_slots = static_cast<double>(ul_symbols) / SRSRAN_NSYMB_PER_SLOT_NR;
+  return full_slots * estimate_full_slot_tbs(carrier.nof_prb) * (percent / 100.0) / (duration_ms * 1000.0);
 }
 
 bool data_sim_nr::init(const data_sim_nr_args_t& args_)
@@ -97,10 +122,8 @@ bool data_sim_nr::step(uint32_t                         tti,
     window_start_tti = tti;
     metrics          = {};
     next_metrics     = {};
-    // Bootstrap the BSR estimate with a single layer, 64-QAM and 36 DM-RS REs per PRB.
     // Actual grants refine the conversion. The target itself is independent of MCS.
-    uint32_t re          = nof_prb * (SRSRAN_NSYMB_PER_SLOT_NR * SRSRAN_NRE - 36);
-    bytes_per_prb_symbol = srsran_ra_nr_tbs(re, 1.0, 948.0 / 1024, 6, 1) / (8.0 * nof_prb * SRSRAN_NSYMB_PER_SLOT_NR);
+    bytes_per_prb_symbol = estimate_full_slot_tbs(nof_prb) / (8.0 * nof_prb * SRSRAN_NSYMB_PER_SLOT_NR);
     lcid                 = lcid_;
   }
 

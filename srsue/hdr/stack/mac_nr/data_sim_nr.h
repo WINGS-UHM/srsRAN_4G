@@ -19,6 +19,9 @@ struct data_sim_nr_args_t {
 
   bool        set_mode(const std::string& name);
   const char* mode_name() const;
+
+  /// Estimate the offered UL-SCH rate on the configured grid before scheduling and retransmissions.
+  double estimate_mbps(const srsran_carrier_nr_t& carrier, const srsran_duplex_config_nr_t& duplex) const;
 };
 
 /// Virtual uplink queue for a single NR data bearer. Only the scheduler grants airtime.

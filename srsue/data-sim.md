@@ -49,9 +49,17 @@ The UE builds each new MAC PDU with its control elements and queued RLC data fir
 
 HARQ retains the original MAC PDU for retransmissions, even if the worker evicts the cached encoding. Rate matching, UCI multiplexing, modulation and waveform generation still follow each grant. The cache is allocated only when `data_sim` is enabled.
 
-## Read the counters
+## Startup estimate and counters
 
-The UE prints one line per second of active **radio time**. A ZeroMQ simulation can run slower than wall time. Repeated subframes do not add demand. If radio time jumps after resynchronization, the UE starts a fresh accounting interval. This sample is from a steady 20 MHz n78 run.
+When the bearer first becomes active, the UE prints one summary on the terminal. For the 20 MHz n78 profile at full load it reads
+
+```text
+[INFO] [UE-DATA] mode = exclusive, target = 100%, estimated = 51.65 Mbps
+```
+
+`estimated` is the requested UL-SCH rate on the configured grid. It uses the target percentage, carrier width, subcarrier spacing and available uplink symbols. The calculation assumes one layer, 64-QAM, a code rate of 948/1024 and 36 DM-RS resource elements per PRB in a full slot. Partial slots contribute in proportion to their uplink symbols. The scheduler, channel conditions and retransmissions determine the actual rate. Simulated padding contributes no IP throughput.
+
+To record detailed counters, set `mac_level = info` under `[log]` and choose a log file. The UE writes a report every second of active **radio time**. A ZeroMQ simulation can run slower than wall time. Repeated subframes do not add demand. If radio time jumps after resynchronization, the UE starts a fresh accounting interval. This sample is from a steady 20 MHz n78 run.
 
 ```text
 NR data_sim mode=exclusive target=100% granted=95.4% slots=1400/1400 avg_prb=48.7 retx=0 padding=6170400 B rlc=0 B dropped_sdus=0 cache_hits=1400 cache_misses=0 encode_us=91.5 interval=1000 ms

@@ -150,6 +150,7 @@ private:
   srslog::basic_logger& logger;
   mac_nr_args_t         args = {};
   data_sim_nr           data_sim;
+  bool                  data_sim_announced = false;
 
   std::atomic<bool> started = {false};
 

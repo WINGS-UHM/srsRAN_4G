@@ -3,6 +3,7 @@
 #include "srsran/common/test_common.h"
 #include "srsue/hdr/stack/mac_nr/data_sim_nr.h"
 #include <array>
+#include <cmath>
 
 using namespace srsue;
 
@@ -21,6 +22,44 @@ static srsran_duplex_config_nr_t make_duplex()
   duplex.tdd.pattern1.period_ms    = 5;
   duplex.tdd.pattern1.nof_ul_slots = 7;
   return duplex;
+}
+
+static int test_rate_estimate()
+{
+  data_sim_nr_args_t args;
+  auto               carrier = make_carrier();
+  auto               duplex  = make_duplex();
+  TESTASSERT(args.estimate_mbps(carrier, duplex) == 0);
+
+  // n78, 20 MHz: a full 51-PRB slot carries 4612 bytes at MCS 28. There are 1400 UL slots per second.
+  args.percent = 100;
+  TESTASSERT(std::abs(args.estimate_mbps(carrier, duplex) - 51.6544) < 1e-6);
+  args.percent = 90;
+  TESTASSERT(std::abs(args.estimate_mbps(carrier, duplex) - 46.48896) < 1e-6);
+
+  // Include the partial slot and both patterns when estimating the available uplink symbols.
+  args.percent                       = 100;
+  duplex.tdd.pattern1.nof_ul_symbols = 7;
+  duplex.tdd.pattern2.period_ms      = 5;
+  duplex.tdd.pattern2.nof_ul_slots   = 2;
+  TESTASSERT(std::abs(args.estimate_mbps(carrier, duplex) - 36.896 * 0.95) < 1e-6);
+
+  // n257, 50 MHz at 120 kHz, with seven UL slots every 1.25 ms.
+  carrier.scs                   = srsran_subcarrier_spacing_120kHz;
+  carrier.nof_prb               = 32;
+  duplex                        = make_duplex();
+  duplex.tdd.pattern1.period_ms = 0;
+  duplex.tdd.pattern1.period_us = 1250;
+  TESTASSERT(std::abs(args.estimate_mbps(carrier, duplex) - 131.9808) < 1e-6);
+
+  // n3, 20 MHz FDD uses the entire uplink grid.
+  carrier.scs     = srsran_subcarrier_spacing_15kHz;
+  carrier.nof_prb = 106;
+  duplex.mode     = SRSRAN_DUPLEX_MODE_FDD;
+  TESTASSERT(std::abs(args.estimate_mbps(carrier, duplex) - 77.896) < 1e-6);
+  carrier.nof_prb = 0;
+  TESTASSERT(args.estimate_mbps(carrier, duplex) == 0);
+  return SRSRAN_SUCCESS;
 }
 
 static int test_modes()
@@ -257,6 +296,7 @@ static int test_full_buffer()
 
 int main()
 {
+  TESTASSERT(test_rate_estimate() == SRSRAN_SUCCESS);
   TESTASSERT(test_modes() == SRSRAN_SUCCESS);
   TESTASSERT(test_grid() == SRSRAN_SUCCESS);
   TESTASSERT(test_reporting_interval() == SRSRAN_SUCCESS);
