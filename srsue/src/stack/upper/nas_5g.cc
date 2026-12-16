@@ -87,7 +87,8 @@ int nas_5g::init(usim_interface_nas*      usim_,
   }
 
   if (init_pdu_sessions(cfg.pdu_session_cfgs) != SRSRAN_SUCCESS) {
-    logger.warning("Failure while configuring pdu sessions");
+    logger.error("Failure while configuring PDU sessions");
+    return SRSRAN_ERROR;
   }
 
   running = true;
@@ -1099,9 +1100,9 @@ int nas_5g::start_service_request()
 
 int nas_5g::reset_pdu_sessions()
 {
-  for (auto pdu_session : pdu_sessions) {
-    pdu_session.established    = false;
-    pdu_session.pdu_session_id = 0;
+  // Retain configured IDs for the next registration.
+  for (auto& pdu_session : pdu_sessions) {
+    pdu_session.established = false;
   }
   return SRSRAN_SUCCESS;
 }
@@ -1237,11 +1238,14 @@ int nas_5g::trigger_pdu_session_est()
 
 int nas_5g::init_pdu_sessions(std::vector<pdu_session_cfg_t> pdu_session_cfgs)
 {
-  uint16_t i = 0;
-  for (auto pdu_session_cfg : pdu_session_cfgs) {
+  if (pdu_session_cfgs.size() > pdu_sessions.size()) {
+    return SRSRAN_ERROR;
+  }
+  pdu_sessions = {};
+  for (uint16_t i = 0; i < pdu_session_cfgs.size(); ++i) {
     pdu_sessions[i].configured      = true;
     pdu_sessions[i].pdu_session_id  = i + 1;
-    pdu_sessions[i].pdu_session_cfg = pdu_session_cfg;
+    pdu_sessions[i].pdu_session_cfg = pdu_session_cfgs[i];
   }
   return SRSRAN_SUCCESS;
 }
@@ -1249,7 +1253,7 @@ int nas_5g::init_pdu_sessions(std::vector<pdu_session_cfg_t> pdu_session_cfgs)
 uint32_t nas_5g::num_of_est_pdu_sessions()
 {
   uint32_t i = 0;
-  for (auto pdu_session : pdu_sessions) {
+  for (const auto& pdu_session : pdu_sessions) {
     if (pdu_session.established == true) {
       i++;
     }
@@ -1257,19 +1261,19 @@ uint32_t nas_5g::num_of_est_pdu_sessions()
   return i;
 }
 
-int nas_5g::configure_pdu_session(uint16_t pdu_session_id)
+uint16_t nas_5g::get_active_pdu_session_id() const
 {
-  for (auto pdu_session : pdu_sessions) {
-    if (pdu_session.pdu_session_id == pdu_session_id) {
-      pdu_session.established = true;
+  for (const auto& session : pdu_sessions) {
+    if (session.established) {
+      return session.pdu_session_id;
     }
   }
-  return SRSRAN_SUCCESS;
+  return 0;
 }
 
 bool nas_5g::unestablished_pdu_sessions()
 {
-  for (auto pdu_session : pdu_sessions) {
+  for (const auto& pdu_session : pdu_sessions) {
     if (pdu_session.configured == true && pdu_session.established == false) {
       return true;
     }
@@ -1279,10 +1283,11 @@ bool nas_5g::unestablished_pdu_sessions()
 
 int nas_5g::get_unestablished_pdu_session(uint16_t& pdu_session_id, pdu_session_cfg_t& pdu_session_cfg)
 {
-  for (auto pdu_session : pdu_sessions) {
+  for (const auto& pdu_session : pdu_sessions) {
     if (pdu_session.configured == true && pdu_session.established == false) {
       pdu_session_id  = pdu_session.pdu_session_id;
       pdu_session_cfg = pdu_session.pdu_session_cfg;
+      break;
     }
   }
   return SRSRAN_SUCCESS;
@@ -1292,6 +1297,10 @@ int nas_5g::add_pdu_session(uint16_t                      pdu_session_id,
                             uint16_t                      pdu_session_type,
                             srsran::nas_5g::pdu_address_t pdu_address)
 {
+  if (pdu_session_id == 0 || pdu_session_id > pdu_sessions.size() || !pdu_sessions[pdu_session_id - 1].configured) {
+    logger.error("Unknown PDU session ID %u", pdu_session_id);
+    return SRSRAN_ERROR;
+  }
   char* err_str = nullptr;
 
   // Copy IPv4
@@ -1317,6 +1326,7 @@ int nas_5g::add_pdu_session(uint16_t                      pdu_session_id,
     srsran::console("%s\n", gw_setup_failure_str.c_str());
     return SRSRAN_ERROR;
   }
+  pdu_sessions[pdu_session_id - 1].established = true;
 
   if (pdu_session_type == LIBLTE_MME_PDN_TYPE_IPV4V6 || pdu_session_type == LIBLTE_MME_PDN_TYPE_IPV4) {
     logger.info("PDU Session Establishment successful. IP: %u.%u.%u.%u",
