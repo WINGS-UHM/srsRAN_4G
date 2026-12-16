@@ -50,7 +50,8 @@ private:
     srsran_sch_cfg_nr_t sch_cfg;
   };
   srsran::circular_array<pending_ul_grant_t, nof_pending_slots> pending_ul_grant = {};
-  mutable std::mutex                                    pending_ul_grant_mutex;
+  mutable std::mutex                                           pending_ul_grant_mutex;
+  uint32_t                                                     ul_sync_id = 0;
 
   struct pending_dl_grant_t {
     uint32_t                   slot;
@@ -153,11 +154,12 @@ public:
   /**
    * @brief Checks the UL pending grant list if there is any grant to transmit for the given transmit TTI
    * @param tti_tx Current transmit TTI
-   * @param sch_cfg Provides the Shared Channel configuration for the PUSCH transmission
+   * @param pusch_cfg Provides the Shared Channel configuration for the PUSCH transmission
    * @param pid Provides the HARQ process identifier
+   * @param sync_id Identifies grants received during the same period of continuous synchronization
    * @return true if there is a pending grant for the given TX tti, false otherwise
    */
-  bool get_ul_pending_grant(uint32_t tti_tx, srsran_sch_cfg_nr_t& pusch_cfg, uint32_t& pid)
+  bool get_ul_pending_grant(uint32_t tti_tx, srsran_sch_cfg_nr_t& pusch_cfg, uint32_t& pid, uint32_t& sync_id)
   {
     // Scope mutex to protect read/write the list
     std::lock_guard<std::mutex> lock(pending_ul_grant_mutex);
@@ -173,6 +175,7 @@ public:
     // Load shared channel configuration and PID
     pusch_cfg = pending_grant.sch_cfg;
     pid       = pending_grant.pid;
+    sync_id   = ul_sync_id;
 
     // Reset entry
     pending_grant.enable = false;
@@ -333,13 +336,16 @@ public:
     return false;
   }
 
-  void clear_pending_grants()
+  void clear_pending_grants(bool sync_lost = false)
   {
     // Clear all PDSCH assignments and PUSCH grants
     // Scope mutex to protect read/write each list
     {
       std::lock_guard<std::mutex> lock(pending_ul_grant_mutex);
       pending_ul_grant = {};
+      if (sync_lost) {
+        ++ul_sync_id;
+      }
     }
     {
       std::lock_guard<std::mutex> lock(pending_dl_grant_mutex);

@@ -177,6 +177,16 @@ void ul_harq_entity_nr::ul_harq_process_nr::new_grant_ul(const mac_interface_phy
     reset();
   }
 
+  // Missed grants during loss of sync can toggle the one-bit NDI twice. A different TBS proves that the
+  // buffered C-RNTI transport block cannot be retransmitted. Apply the empty-buffer rule to this PID only.
+  if (!ndi_toggled && has_tb() && grant.sync_id != current_grant.sync_id && grant.tbs != current_grant.tbs &&
+      !grant.is_rar_grant && grant.rnti == current_grant.rnti && grant.rnti == harq_entity->mac->get_crnti() &&
+      grant.rnti != harq_entity->mac->get_temp_crnti() && grant.tbs > 0 &&
+      grant.tbs <= SRSRAN_SLOT_MAX_NOF_BITS_NR / 8) {
+    logger.info("UL %d: Discarding stale TB after sync loss (TBS %u -> %u)", pid, current_grant.tbs, grant.tbs);
+    reset();
+  }
+
   // Checks in 5.4.2.1
   if ((grant.rnti != harq_entity->mac->get_temp_crnti() &&
        ndi_toggled) ||                                              // If not addressed to T-CRNTI and NDI toggled

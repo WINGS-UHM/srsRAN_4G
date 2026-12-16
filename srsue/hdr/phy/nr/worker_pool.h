@@ -53,7 +53,7 @@ public:
                            srsran_rnti_type_t                             rnti_type);
   bool       set_config(const srsran::phy_cfg_nr_t& cfg, bool immediate = false);
   bool       has_valid_sr_resource(uint32_t sr_id);
-  void       clear_pending_grants();
+  void       clear_pending_grants(bool sync_lost = false);
   void       get_metrics(phy_metrics_t& m);
 
   /**

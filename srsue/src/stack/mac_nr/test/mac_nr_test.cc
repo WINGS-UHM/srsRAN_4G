@@ -864,6 +864,68 @@ int mac_nr_dl_retx_test()
   return SRSRAN_SUCCESS;
 }
 
+static int ul_harq_sync_loss_test()
+{
+  dummy_phy   phy;
+  rlc_dummy   rlc;
+  rrc_dummy   rrc;
+  stack_dummy stack;
+  mac_nr      mac(&stack.task_sched);
+  TESTASSERT(mac.init({}, &phy, &rlc, &rrc) == SRSRAN_SUCCESS);
+  stack.init(&mac, &phy);
+  TESTASSERT(mac.set_crnti(0x4601));
+  srsran::logical_channel_config_t lc = {};
+  lc.lcid                            = 4;
+  lc.priority                        = 5;
+  TESTASSERT(mac.setup_lcid(lc) == SRSRAN_SUCCESS);
+
+  // Two C-RNTI processes have the same TBS before an interruption in PDCCH reception.
+  mac_interface_phy_nr::tb_action_ul_t    action = {};
+  mac_interface_phy_nr::mac_nr_grant_ul_t grant  = {};
+  grant.rnti                                     = 0x4601;
+  grant.tbs                                      = 4612;
+  grant.pid                                      = 3;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.payload->N_bytes == grant.tbs);
+  grant.pid = 4;
+  rlc.write_sdu(4, 24);
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && rlc.get_buffer_state(4) == 0);
+  std::vector<uint8_t> first(action.tb.data(), action.tb.data() + grant.tbs);
+
+  // Without a sync loss a changed size cannot turn a retransmission into a new PDU.
+  rlc.write_sdu(4, 32);
+  grant.pid = 3;
+  grant.tbs = 201;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(!action.tb.enabled && rlc.get_buffer_state(4) == 32);
+
+  // After missed NDI toggles the old TB is stale. Assemble the replacement once, then reuse it.
+  ++grant.sync_id;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.payload->N_bytes == grant.tbs && rlc.get_buffer_state(4) == 0);
+  std::vector<uint8_t> replacement(action.tb.data(), action.tb.data() + grant.tbs);
+  rlc.write_sdu(4, 16);
+  grant.rv = 2;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.rv == 2 && rlc.get_buffer_state(4) == 16);
+  TESTASSERT(std::equal(replacement.begin(), replacement.end(), action.tb.data()));
+
+  // A size-compatible retry on another PID must still contain the original RLC data across the same gap.
+  grant.pid = 4;
+  grant.tbs = 4612;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && std::equal(first.begin(), first.end(), action.tb.data()));
+  grant.tbs = 96;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(!action.tb.enabled && rlc.get_buffer_state(4) == 16);
+  ++grant.sync_id;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.rv == 2 && action.tb.payload->N_bytes == grant.tbs);
+  TESTASSERT(rlc.get_buffer_state(4) == 0);
+  return SRSRAN_SUCCESS;
+}
+
 static int data_sim_grant_test()
 {
   class sr_phy : public dummy_phy
@@ -968,6 +1030,16 @@ static int data_sim_grant_test()
   TESTASSERT(pdu.get_subpdu(0).get_sbsr().buffer_size == 0);
   TESTASSERT(pdu.get_subpdu(1).get_lcid() == srsran::mac_sch_subpdu_nr::PADDING);
   TESTASSERT(std::all_of(action.tb.data() + 3, action.tb.data() + grant.tbs, [](uint8_t b) { return b == 0; }));
+
+  // A smaller outstanding grant after loss of sync must not reuse the large TB during shutdown.
+  ++grant.sync_id;
+  grant.tbs = 96;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.payload && action.tb.payload->N_bytes == grant.tbs);
+  TESTASSERT(!action.tb.large_payload && !action.tb.cacheable && !action.tb.measure_time);
+  pdu.init_rx(true);
+  TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
+  TESTASSERT(pdu.get_subpdu(pdu.get_num_subpdus() - 1).get_lcid() == srsran::mac_sch_subpdu_nr::PADDING);
   mac.reset();
   TESTASSERT(!mac.discard_data_sdu(4));
   return SRSRAN_SUCCESS;
@@ -993,6 +1065,7 @@ int main()
 
   TESTASSERT(mac_nr_ul_periodic_bsr_test() == SRSRAN_SUCCESS);
   TESTASSERT(mac_nr_dl_retx_test() == SRSRAN_SUCCESS);
+  TESTASSERT(ul_harq_sync_loss_test() == SRSRAN_SUCCESS);
   TESTASSERT(data_sim_grant_test() == SRSRAN_SUCCESS);
 
   srslog::flush();

@@ -390,13 +390,13 @@ bool worker_pool::has_valid_sr_resource(uint32_t sr_id)
   return phy_state.has_valid_sr_resource(cfg, sr_id);
 }
 
-void worker_pool::clear_pending_grants()
+void worker_pool::clear_pending_grants(bool sync_lost)
 {
   {
     std::lock_guard<std::mutex> lock(cfg_mutex);
     nr_prach.clear();
   }
-  phy_state.clear_pending_grants();
+  phy_state.clear_pending_grants(sync_lost);
 }
 
 void worker_pool::get_metrics(phy_metrics_t& m)

@@ -322,7 +322,8 @@ void sync_sa::run_state_cell_camping()
 {
   // At 120 kHz a grant can be due four slots after PDCCH, halfway through a subframe.
   // Track the SSB once per subframe but deliver the samples to the workers in pairs of slots.
-  const bool     split    = scs == srsran_subcarrier_spacing_120kHz && slot_synchronizer.tracking();
+  const bool     tracking = slot_synchronizer.tracking();
+  const bool     split    = scs == srsran_subcarrier_spacing_120kHz && tracking;
   const uint32_t blocks   = split ? slots_per_sf / 2 : 1;
   const uint32_t fft_size = sf_sz / (15U * slots_per_sf);
   uint32_t       offset   = 0;
@@ -339,6 +340,11 @@ void sync_sa::run_state_cell_camping()
     rf_buffer.set_nof_samples(end - offset);
     rf_buffer.set(0, rx_buffer);
     if (!slot_synchronizer.run_camping(rf_buffer, last_rx_time, offset)) {
+      if (tracking && !slot_synchronizer.tracking()) {
+        // Drain the last synchronized workers before invalidating grants and ACKs tied to the old slot timing.
+        tti_semaphore.wait_all();
+        workers.clear_pending_grants(true);
+      }
       logger.error("SYNC: detected out-of-sync... skipping subframe ...");
       is_pending_tx_end = true;
       return;

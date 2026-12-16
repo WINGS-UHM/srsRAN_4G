@@ -96,6 +96,7 @@ public:
     bool     is_rar_grant; // True if grant comes from RAR
     uint32_t nof_prb;      // Scheduled PUSCH allocation
     uint32_t nof_symbols;
+    uint32_t sync_id;      // Changes when the UE loses downlink synchronization
   } mac_nr_grant_ul_t;
 
   /// For UL, payload buffer remains in MAC

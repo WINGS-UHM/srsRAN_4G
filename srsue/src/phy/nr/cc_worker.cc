@@ -603,10 +603,11 @@ bool cc_worker::work_ul(bool& tx_enable)
 
   srsran_uci_data_nr_t uci_data = {};
   uint32_t             pid      = 0;
+  uint32_t             sync_id  = 0;
 
   // Request grant to PHY state for this transmit TTI
   srsran_sch_cfg_nr_t pusch_cfg       = {};
-  bool                has_pusch_grant = phy.get_ul_pending_grant(ul_slot_cfg.idx, pusch_cfg, pid);
+  bool                has_pusch_grant = phy.get_ul_pending_grant(ul_slot_cfg.idx, pusch_cfg, pid, sync_id);
 
   // If PDSCH UL ACK is available, load into UCI
   if (has_ul_ack) {
@@ -649,6 +650,7 @@ bool cc_worker::work_ul(bool& tx_enable)
     mac_ul_grant.is_rar_grant                            = (pusch_cfg.grant.rnti_type == srsran_rnti_type_ra);
     mac_ul_grant.nof_prb                                 = pusch_cfg.grant.nof_prb;
     mac_ul_grant.nof_symbols                             = pusch_cfg.grant.L;
+    mac_ul_grant.sync_id                                 = sync_id;
     phy.stack->new_grant_ul(0, mac_ul_grant, &ul_action);
 
     // Don't process further if MAC can't provide PDU
