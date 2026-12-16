@@ -952,6 +952,19 @@ static int data_sim_grant_test()
   grant.rv = 2;
   mac.new_grant_ul(0, grant, &action);
   TESTASSERT(action.tb.enabled && std::equal(large.begin(), large.end(), action.tb.data()));
+
+  // An in-flight wide grant still needs a valid MAC PDU after demand has been withdrawn.
+  mac.step_data_sim(2, 0, cfg);
+  stack.run_tti(2);
+  grant.ndi = 0;
+  grant.rv  = 0;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.large_payload && !action.tb.tx_cache);
+  pdu.init_rx(true);
+  TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
+  TESTASSERT(pdu.get_subpdu(0).get_sbsr().buffer_size == 0);
+  TESTASSERT(pdu.get_subpdu(1).get_lcid() == srsran::mac_sch_subpdu_nr::PADDING);
+  TESTASSERT(std::all_of(action.tb.data() + 3, action.tb.data() + grant.tbs, [](uint8_t b) { return b == 0; }));
   mac.reset();
   TESTASSERT(!mac.discard_data_sdu(4));
   return SRSRAN_SUCCESS;

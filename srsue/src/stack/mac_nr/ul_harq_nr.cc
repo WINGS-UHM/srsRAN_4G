@@ -198,8 +198,8 @@ void ul_harq_entity_nr::ul_harq_process_nr::new_grant_ul(const mac_interface_phy
     if (grant.is_rar_grant) {
       // generate new PDU (Msg3)
       harq_buffer = harq_entity->mux->get_msg3(grant.tbs);
-    } else if (simulated && grant.tbs > SRSRAN_MAX_TBSIZE_BITS / 8) {
-      // The one-layer NR grid may exceed the size of the generic LTE byte buffer.
+    } else if (grant.tbs > SRSRAN_MAX_TBSIZE_BITS / 8) {
+      // Outstanding grants can still span the full NR grid after the queue empties.
       harq_buffer.reset();
       if (grant.tbs > SRSRAN_SLOT_MAX_NOF_BITS_NR / 8) {
         logger.error("Invalid UL grant size %u", grant.tbs);
