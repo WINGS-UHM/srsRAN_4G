@@ -77,6 +77,14 @@ dl_earfcn = 3350
 # bands = 78
 # nof_carriers = 0
 
+# Optional NR SA uplink load, as a percentage of uplink PRB-symbols (0 disables it).
+# With data_sim > 0, exclusive drops uplink IP traffic on the selected bearer.
+# Use adaptive for a baseline or additive to request extra load alongside real traffic.
+# See srsue/data-sim.md for the mode details and counters.
+# data_sim = 0
+# data_sim_mode = exclusive
+# data_sim_seed = 42
+
 # n78 SA example. Set rat.eutra.nof_carriers to 0 and rat.nr.nof_carriers to 1.
 # The initial common SCS is 15 or 30 kHz. RRC can activate a 60 kHz data BWP.
 # channel_bandwidth_mhz derives nof_prb and a sampling rate if rf.srate is omitted.

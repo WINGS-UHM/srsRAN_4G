@@ -99,6 +99,8 @@ The [UHD setup guide](https://github.com/WINGS-UHM/O-RAN/tree/main/configs#uhd-t
 
 For integrated sensing and communication (ISAC), the examples use the uplink-heavy `DDSUUUUUUU` TDD pattern. It repeats twice per 10 ms frame on n78 (14 full uplink slots) and eight times on [n257](https://github.com/WINGS-UHM/O-RAN/tree/main/configs#n257-tdd-frame) (56 full uplink slots). The gNB publishes channel estimates when srsUE transmits on PUSCH.
 
+The optional [srsUE uplink load generator](srsue/data-sim.md) requests scheduled PUSCH transmissions without an iperf client. In `[rat.nr]`, set `data_sim = 25` and `data_sim_mode = adaptive` to target 25% of uplink PRB-symbols while keeping real IP traffic enabled. The default `data_sim = 0` leaves normal traffic unchanged.
+
 ![n78 TDD frame with uplink slots 3–9 and 13–19 and special slots 2 and 12](https://raw.githubusercontent.com/WINGS-UHM/O-RAN/main/outputs/n78-tdd-frame.svg)
 
 ## srsRAN 4G components
