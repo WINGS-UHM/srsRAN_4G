@@ -179,13 +179,18 @@ void data_sim_nr::grant(uint32_t slot,
   }
   uint32_t used   = prbs * symbols;
   double   charge = used;
-  if (args.mode == data_sim_nr_args_t::mode_t::additive && rlc_bytes != 0) {
-    // A mixed TB pays only for the simulated share. SDUs have priority at the multiplexer.
-    charge *= static_cast<double>(padding_bytes) / tbs;
+  double   limit  = 10.0 * slots_per_ms * nof_prb * SRSRAN_NSYMB_PER_SLOT_NR;
+  if (rlc_bytes != 0) {
+    double padding = static_cast<double>(used) * padding_bytes / tbs;
+    if (args.mode == data_sim_nr_args_t::mode_t::additive) {
+      charge = padding;
+    } else if (args.mode == data_sim_nr_args_t::mode_t::adaptive) {
+      // A burst of real SDUs can cover at most one full frame of future baseline demand.
+      // Always debit the padding share so small targets still account for grant rounding.
+      charge = std::min(charge, std::max(padding, credit + limit * args.percent / 100.0));
+    }
   }
-  // Credit can go negative after a large grant. Limit the effect of past real traffic on a new idle period.
-  double limit = 10.0 * slots_per_ms * nof_prb * SRSRAN_NSYMB_PER_SLOT_NR;
-  credit       = std::max(-limit, credit - charge);
+  credit = std::max(-limit, credit - charge);
 
   ++m->pusch_slots;
   m->granted += used;

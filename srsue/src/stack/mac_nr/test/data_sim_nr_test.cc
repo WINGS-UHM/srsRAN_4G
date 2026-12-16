@@ -170,6 +170,38 @@ static int test_reporting_interval()
   return SRSRAN_SUCCESS;
 }
 
+static int test_adaptive_recovery()
+{
+  data_sim_nr        sim;
+  data_sim_nr_args_t args;
+  auto               carrier = make_carrier();
+  auto               duplex  = make_duplex();
+  carrier.scs                = srsran_subcarrier_spacing_15kHz;
+  duplex.mode                = SRSRAN_DUPLEX_MODE_FDD;
+  args.percent               = 1;
+  args.mode                  = data_sim_nr_args_t::mode_t::adaptive;
+  TESTASSERT(sim.init(args));
+
+  // A sustained real burst must not suppress a low baseline for seconds after it ends.
+  for (uint32_t tti = 0; tti < 25; ++tti) {
+    sim.step(tti, 4, 0x4601, carrier, duplex);
+    sim.grant(tti, 51, 14, 4612, 4609, 0, false);
+    TESTASSERT(sim.buffer_state(4, 0) == 0);
+  }
+  for (uint32_t tti = 25; tti < 36; ++tti) {
+    sim.step(tti, 4, 0x4601, carrier, duplex);
+  }
+  TESTASSERT(sim.buffer_state(4, 0) > 0);
+
+  // A grant carrying mostly padding must still pay for that padding, even with a small SDU.
+  sim.grant(36, 51, 14, 4612, 100, 4508, false);
+  for (uint32_t tti = 36; tti < 56; ++tti) {
+    sim.step(tti, 4, 0x4601, carrier, duplex);
+  }
+  TESTASSERT(sim.buffer_state(4, 0) == 0);
+  return SRSRAN_SUCCESS;
+}
+
 static int test_full_buffer()
 {
   data_sim_nr        sim;
@@ -197,6 +229,7 @@ int main()
   TESTASSERT(test_modes() == SRSRAN_SUCCESS);
   TESTASSERT(test_grid() == SRSRAN_SUCCESS);
   TESTASSERT(test_reporting_interval() == SRSRAN_SUCCESS);
+  TESTASSERT(test_adaptive_recovery() == SRSRAN_SUCCESS);
   TESTASSERT(test_full_buffer() == SRSRAN_SUCCESS);
   return SRSRAN_SUCCESS;
 }
