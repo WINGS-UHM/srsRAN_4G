@@ -1,41 +1,59 @@
-# srsUE for 5G SA on n78 and n257 with srsRAN 4G
+# srsUE `data_sim` for 5G SA uplink sensing and scheduler tests
 
-The WINGS-UHM Lab extended [srsUE](srsue/) in this fork of [srsRAN 4G](https://github.com/srsran/srsRAN_4G) to support **5G NR Standalone (5G SA)** on **band n78 (FR1, sub-6 GHz)** and **band n257 (FR2, mmWave)**. Both bands are available on `master`.
+> **Work in progress** · The load generator is off by default. The latest recovery changes still need over-the-air validation on a USRP B200.
 
-You can run this open-source 5G UE, an [OpenISAC-Edge gNB based on OCUDU](https://github.com/OpenISAC-Edge/OpenISAC-Edge) and an [Open5GS](https://open5gs.org/) core on one Linux host. A ZeroMQ (ZMQ) virtual radio lets you test registration, establish an IPv4 PDU session and exchange uplink and downlink traffic without SDR hardware.
+**The `data_sim` branch lets srsUE generate scheduled 5G NR uplink traffic without an iperf client.** Use it to collect uplink channel estimates for integrated sensing and communication (ISAC) or test how a gNB scheduler shares capacity between UEs.
 
-[Install on Ubuntu](#install-on-ubuntu) · [Run the ZeroMQ examples](#zeromq-on-one-linux-host) · [USRP setup](#usrp-b200-and-x310) · [License](#license-and-attribution)
+The `master` branch of WINGS-UHM Lab's srsRAN 4G fork already supports 5G Standalone on [n78 (FR1)](srsue/n78-sa.md) and [n257 (FR2)](srsue/n257-sa.md). With `data_sim`, you can set the load each UE offers to the scheduler.
 
-## 5G NR support in srsUE
+[Choose a mode](#choose-an-uplink-mode) · [Encoder cache measurements](#n78-encoder-cache-measurements) · [Build](#install-on-ubuntu) · [Run over ZeroMQ](#zeromq-on-one-linux-host) · [Detailed guide](srsue/data-sim.md)
 
-Each example uses a single time division duplex (TDD) carrier. The synchronization signal block (SSB) and the common grid use the same subcarrier spacing (SCS) in the tested OCUDU configurations.
+## What this branch adds
 
-| Band and example carrier | SSB and common SCS | Channel bandwidths tested over ZeroMQ (MHz) | Configuration files |
-| --- | --- | --- | --- |
-| [srsUE n78](#srsue-n78-configuration-for-35-ghz) · 3.5 GHz | 30 kHz | 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100 | [n78 gNB and UE pairs](https://github.com/WINGS-UHM/O-RAN/tree/main/configs/n78) |
-| [srsUE n257](#srsue-n257-configuration-for-28-ghz-mmwave) · 28 GHz | 120 kHz | 50, 100, 200, 400 | [n257 gNB and UE pairs](https://github.com/WINGS-UHM/O-RAN/tree/main/configs/n257) |
+- **Scheduled uplink load.** After the UE establishes a PDU session and configures its data bearer, it reports demand to the gNB. The gNB schedules the physical uplink shared channel (PUSCH). The UE fills available space with repeatable MAC padding, so the gNB can estimate the channel without forwarding dummy IP packets to the core.
+- **LDPC encoder cache.** Each PHY worker [caches four recent encodings](srsue/hdr/phy/nr/ulsch_cache.h) for simulated blocks carrying no RLC data. The [encoder](lib/src/phy/phch/sch_nr.c) checks the complete block and coding parameters before reuse. Rate matching, modulation and waveform generation still run for every transmission.
+- **Recovery after interruptions.** After a confirmed loss of synchronization, [uplink HARQ](srsue/src/stack/mac_nr/ul_harq_nr.cc) can replace a stale block when the gNB requests a different size. Valid retries keep their original bytes. An [optional UHD setting](#usrp-b200-and-x310) also shortens recovery from transmit faults.
 
-In all 16 tests, srsUE established an IPv4 PDU session and exchanged traffic in both directions. The tests used virtual TUN endpoints and a radio sample clock that could run slower than wall time. Real-time throughput and over-the-air operation still need hardware validation.
+## Choose an uplink mode
 
-<a id="run-the-n78-example"></a>
+Start with a working **single-carrier NR Standalone** configuration. For a sensing run with continuous demand, add these settings to the existing `[rat.nr]` section of the [UE config](srsue/ue.conf.example).
 
-## srsUE n78 configuration for 3.5 GHz
+```ini
+[rat.nr]
+data_sim = 100
+data_sim_mode = exclusive
+data_sim_seed = 42
+```
 
-The **20 MHz n78** example uses NR-ARFCN `636666` (3549.99 MHz), SSB ARFCN `636384` and 30 kHz SCS. The grid has 51 physical resource blocks (PRBs) at a sample rate of 23.04 MS/s. The UE reads the TDD pattern and random access settings from the cell.
+`data_sim` accepts integers from 0 to 100. **Set it to 0 for normal IP traffic.** A positive value targets a share of the available uplink grid, measured in physical resource blocks × OFDM symbols (PRB-symbols). At 100% the UE continually reports a backlog. The scheduler controls the actual allocation. The optional seed makes the padding reproducible.
 
-The [srsUE n78 guide](srsue/n78-sa.md) includes the UE configuration, PRB counts, sample rates and test commands. The paired OCUDU examples use 30 kHz throughout. Separate UE software tests cover 15 kHz initial access with a 30 kHz SSB and [RRC activation of a 60 kHz data bandwidth part](srsue/n78-sa.md#activating-a-60-khz-bwp) after the UE connects.
+| Mode | Treatment of real uplink traffic | Example with a 25% target and 10% real demand |
+| --- | --- | --- |
+| `exclusive` (default) | **Drops new uplink IP packets** on the selected bearer, including TCP acknowledgments | 25% simulated |
+| `adaptive` | Prioritizes real traffic and fills the gap to the target | 10% real + 15% simulated |
+| `additive` | Requests simulated load on top of real traffic | 10% real + 25% simulated |
 
-<a id="fr2-support-for-band-n257"></a>
+For ping or iperf alongside sensing, choose `adaptive` or `additive`. Both generate load even when applications are idle. Real traffic can exceed the adaptive target. The [load generator guide](srsue/data-sim.md) covers timing, counters and two-UE experiments.
 
-## srsUE n257 configuration for 28 GHz mmWave
+## n78 encoder cache measurements
 
-The **50 MHz n257** example uses NR-ARFCN `2079163` (27,999.84 MHz), a 120 kHz Case D SSB and 120 kHz common SCS. The grid has 32 PRBs at 61.44 MS/s. The gNB exported uplink channel estimates at all four tested FR2 bandwidths.
+One srsUE ran in `exclusive` mode against an [OpenISAC-Edge gNB based on OCUDU](https://github.com/OpenISAC-Edge/OpenISAC-Edge) and [Open5GS](https://open5gs.org/) over ZeroMQ. The cell used **20 MHz, 30 kHz SCS, 51 PRBs and one layer**. The `DDSUUUUUUU` TDD pattern provided 1,400 full uplink slots per second.
 
-The [srsUE n257 guide](srsue/n257-sa.md) covers cell search, sample rates, PRACH settings and tests for 50, 100, 200 and 400 MHz channels. For external mmWave converters, [`dl_freq_Hz` and `ul_freq_Hz`](srsue/n257-sa.md#frequency-overrides-for-external-converters) let you tune the receiver and transmitter independently while retaining the n257 NR-ARFCN.
+| Target | Granted grid share | PUSCH slots/s | MAC padding (Mb/s) | Cache hit rate | Mean µs/encode | Encoder ms/s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100% | 95.4% | 1,400 | 49.36 | 100.0% | 92.2 | 129.1 |
+| 95% | 95.1% | 1,400 | 49.18 | 90.3% | 97.0 | 135.8 |
+| 90% | 90.0% | 1,377 | 46.59 | 75.0% | 101.6 | 139.9 |
+| 80% | 80.0% | 1,252 | 41.39 | 71.0% | 99.6 | 124.7 |
+| 50% | 50.0% | 850 | 25.94 | 48.7% | 105.2 | 89.4 |
+
+**The 100% run used about 2.62 ms of encoder time per megabit of padding, compared with 3.45 ms at 50%.** At full demand, recurring grants produced identical blocks that the encoder could reuse. At lower targets, changing buffer status reports and block sizes caused more cache misses. The 50% run still used less total encoder time per second.
+
+Each row averages three steady one-second intervals from one run per target on commit `15b78aaeb`. The hit rate covers eligible blocks only. Encoder ms/s sums PUSCH encoding time across workers per second of radio time and excludes radio I/O. Workers can overlap, and ZeroMQ can run slower than real time. MAC padding contributes **zero IP throughput**.
 
 ## Install on Ubuntu
 
-These commands build the fork from source on Ubuntu 22.04 or 24.04 with the ZeroMQ radio driver. The [upstream installation guide](https://docs.srsran.com/projects/4g/en/latest/general/source/1_installation.html) covers additional platforms and radio drivers.
+Install the build dependencies and ZeroMQ on Ubuntu 22.04 or 24.04. For USRP hardware, also install `libuhd-dev` and `uhd-host` before configuring CMake.
 
 ```sh
 sudo apt-get update
@@ -44,74 +62,73 @@ sudo apt-get install -y git build-essential cmake pkg-config iproute2 \
   libconfig++-dev libsctp-dev libpcsclite-dev libzmq3-dev
 ```
 
-For USRP hardware, install UHD before configuring the build.
-
-```sh
-sudo apt-get install -y libuhd-dev uhd-host
-```
-
-For live constellation plots, install [srsGUI](https://github.com/srsran/srsGUI) before running CMake, then set `enable = true` under `[gui]` in your UE configuration.
-
 ### Build, test and install
 
+Clone **`data_sim`** explicitly. The examples below use the local build so you can keep an existing installation of `master`.
+
 ```sh
-git clone https://github.com/WINGS-UHM/srsRAN_4G.git
+git clone --branch data_sim https://github.com/WINGS-UHM/srsRAN_4G.git
 cd srsRAN_4G
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_ZEROMQ=ON -DENABLE_WERROR=OFF
-cmake --build build --parallel 4
-ctest --test-dir build --output-on-failure
-sudo cmake --install build
-sudo ldconfig
-srsran_install_configs.sh user
-srsue --version
+cmake --build build --parallel "$(nproc)"
+ctest --test-dir build --parallel "$(nproc)" --output-on-failure
+./build/srsue/src/srsue --help | grep data_sim
 ```
 
-Check the CMake output for `Found libZEROMQ` and `Building with srsUE`. The configuration installer copies the [UE example](srsue/ue.conf.example) and other defaults to `~/.config/srsran/`. It skips existing files. Use a matching n78 or n257 profile for 5G SA.
+For an optional system-wide installation, run `sudo cmake --install build` followed by `sudo ldconfig`. The [upstream installation guide](https://docs.srsran.com/projects/4g/en/latest/general/source/1_installation.html) covers other platforms and radio drivers.
 
-## Run srsUE with an OCUDU gNB and Open5GS
+## ZeroMQ on one Linux host
 
-Install the gNB and 5G core separately. The [WINGS-UHM O-RAN profiles](https://github.com/WINGS-UHM/O-RAN/tree/main/configs) use PLMN `00101`, TAC 7, PCI 1 and APN `srsapn`. Check the AMF addresses and subscriber settings against your core. Use the published credentials only on an isolated test network.
+Install the gNB and core separately. Start Open5GS with a subscriber matching the [WINGS-UHM lab profiles](https://github.com/WINGS-UHM/O-RAN/tree/main/configs). Check the AMF addresses, PLMN `00101`, TAC `7` and APN `srsapn`. Use the example subscriber only on an isolated test network.
 
-### ZeroMQ on one Linux host
-
-Start the 5G core. From the parent directory of `srsRAN_4G`, clone the profiles and create the UE network namespace once.
+From the `srsRAN_4G` root, clone the profiles alongside the source tree and create the UE namespace once.
 
 ```sh
-git clone --depth 1 https://github.com/WINGS-UHM/O-RAN.git
-cd O-RAN/configs
-sudo ip netns add ue1   # Skip this line if ue1 already exists.
+git clone --depth 1 https://github.com/WINGS-UHM/O-RAN.git ../O-RAN
+sudo ip netns add ue1  # Skip if ue1 already exists.
 ```
 
-Choose one row and run both commands from `O-RAN/configs` in separate terminals. Start the gNB first and wait for it to connect to the AMF before launching srsUE.
+In the first terminal, start the n78 gNB and wait for it to connect to the AMF.
 
-| 5G SA cell | gNB terminal | UE terminal |
-| --- | --- | --- |
-| n78 · 20 MHz | `gnb -c gnb_n78_zmq.yml` | `sudo srsue ue_n78_zmq.conf` |
-| n257 · 50 MHz | `gnb -c gnb_n257_zmq.yml` | `sudo srsue ue_n257_zmq.conf` |
+```sh
+gnb -c ../O-RAN/configs/gnb_n78_zmq.yml
+```
 
-Look for `RRC Connected` and `PDU Session Establishment successful` in the UE terminal. Check the assigned address from another terminal with `sudo ip netns exec ue1 ip addr show tun_srsue`.
+In a second terminal, run the local srsUE from the same repository root.
+
+```sh
+sudo ./build/srsue/src/srsue ../O-RAN/configs/ue_n78_zmq.conf \
+  --rat.nr.data_sim=100 --rat.nr.data_sim_mode=exclusive --log.mac_level=info
+```
+
+After `PDU Session Establishment successful`, the UE prints a one-time estimate for this cell.
+
+```text
+[INFO] [UE-DATA] mode = exclusive, target = 100%, estimated = 51.65 Mbps
+```
+
+Check `granted`, `cache_hits`, `cache_misses` and `encode_us` in `/tmp/ue_n78_zmq.log`. For sensing, compare the gNB's PUSCH decode results with timestamps from the [channel state information (CSI) capture](https://github.com/WINGS-UHM/O-RAN/tree/main/configs#capture-uplink-csi).
+
+### Other band profiles
+
+| Band | Example | SSB and common SCS | Configuration |
+| --- | --- | --- | --- |
+| n3 FDD | 20 MHz | 15 kHz | [UHD pair](https://github.com/WINGS-UHM/O-RAN/tree/main/configs/n3) |
+| [n78 TDD](srsue/n78-sa.md) | 20 MHz at 3.5 GHz | 30 kHz | [n78 profiles](https://github.com/WINGS-UHM/O-RAN/tree/main/configs/n78) |
+| [n257 TDD](srsue/n257-sa.md) | 50 MHz at 28 GHz | 120 kHz | [n257 profiles](https://github.com/WINGS-UHM/O-RAN/tree/main/configs/n257) |
+
+For n257 over ZeroMQ, substitute `gnb_n257_zmq.yml` and `ue_n257_zmq.conf` in the two commands above.
 
 ### USRP B200 and X310
 
-The [UHD setup guide](https://github.com/WINGS-UHM/O-RAN/tree/main/configs#uhd-timing-and-gain) links to the 20 MHz n78 and 50 MHz n257 profiles for a USRP B200 UE and X310 gNB. In those bandwidth-specific files, switch both ends from ZeroMQ to the commented UHD settings. Check device selection, gains, the shared 10 MHz clock and 1 PPS timing. The n257 setup also requires external up/down converters.
+The [UHD profiles](https://github.com/WINGS-UHM/O-RAN/tree/main/configs#uhd-timing-and-gain) pair a B200 UE with an X310 gNB. For n78, select the commented UHD settings on both ends and check gains, the shared 10 MHz reference and 1 PPS timing. For n257, review [sample rates and frequency overrides](srsue/n257-sa.md#frequency-overrides-for-external-converters) before choosing hardware and external converters.
 
-### Uplink sensing with 5G NR
-
-For integrated sensing and communication (ISAC), the examples use the uplink-heavy `DDSUUUUUUU` TDD pattern. It repeats twice per 10 ms frame on n78 (14 full uplink slots) and eight times on [n257](https://github.com/WINGS-UHM/O-RAN/tree/main/configs#n257-tdd-frame) (56 full uplink slots). The gNB publishes channel estimates when srsUE transmits on PUSCH.
-
-The optional [srsUE uplink load generator](srsue/data-sim.md) requests scheduled PUSCH transmissions without an iperf client. In `[rat.nr]`, set `data_sim = 25` and `data_sim_mode = adaptive` to target 25% of uplink PRB-symbols while keeping real IP traffic enabled. The default `data_sim = 0` leaves normal traffic unchanged.
-
-![n78 TDD frame with uplink slots 3–9 and 13–19 and special slots 2 and 12](https://raw.githubusercontent.com/WINGS-UHM/O-RAN/main/outputs/n78-tdd-frame.svg)
-
-## srsRAN 4G components
-
-The LTE suite includes the [srsUE user equipment](srsue/), [srsENB base station](srsenb/) and [srsEPC core network](srsepc/). This fork also adds NR PDSCH constellation plots through [srsGUI](https://github.com/srsran/srsGUI) and external PPS synchronization for single-channel UHD devices.
+To try faster TX recovery, append `,tx_recovery=fast` to the UE's UHD `device_args`. This preserves queued RX samples during TX-only faults and limits the wait for a missing end-of-burst acknowledgment to 10 ms of radio time. Omit the option for the default behavior. The fast path has been tested with simulated UHD events. B200 over-the-air validation is pending.
 
 ## License and attribution
 
-Original srsRAN 4G software © 2013–2026 Software Radio Systems Limited. See the [upstream project](https://github.com/srsran/srsRAN_4G) and [srsRAN 4G documentation](https://docs.srsran.com/projects/4g/).
+Original srsRAN 4G software © 2013–2026 Software Radio Systems Limited. See the [upstream project](https://github.com/srsran/srsRAN_4G) and [documentation](https://docs.srsran.com/projects/4g/).
 
-WINGS-UHM modified [srsUE](srsue/src/) to add NR plotting, single-channel PPS support and 5G SA operation on n78 and n257. The lab merged n78 support into `master` on 11 December 2026 and n257 support on 12 December 2026.
+WINGS-UHM Lab extended [srsUE](srsue/) with NR plotting, single-channel PPS synchronization, n78 and n257 standalone operation, and the uplink load generator on this branch. The LTE suite also includes [srsENB](srsenb/) and [srsEPC](srsepc/).
 
-This fork is distributed under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`). The [source code](./), [copyright notices](COPYRIGHTS.txt) and [third-party licenses](LICENSES/) are available in this repository.
-
+This fork is distributed under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`). See the [copyright notices](COPYRIGHTS.txt) and [third-party licenses](LICENSES/).
