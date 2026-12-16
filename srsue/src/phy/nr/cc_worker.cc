@@ -672,7 +672,8 @@ bool cc_worker::work_ul(bool& tx_enable)
     }
     if (ul_action.tb.measure_time) {
       auto* cache = ul_action.tb.tx_cache;
-      phy.stack->pusch_encoded(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count(),
+      phy.stack->pusch_encoded(ul_slot_cfg.idx,
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count(),
                                cache != nullptr,
                                cache && cache->hit);
     }

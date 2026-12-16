@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "srsue/hdr/stack/mac_nr/data_sim_nr.h"
+#include "srsran/common/common.h"
 #include "srsran/srsran.h"
 #include <algorithm>
 #include <cmath>
@@ -57,12 +58,13 @@ bool data_sim_nr::init(const data_sim_nr_args_t& args_)
 void data_sim_nr::reset()
 {
   std::lock_guard<std::mutex> lock(mutex);
-  lcid    = 0;
-  credit  = 0;
-  metrics = {};
+  lcid         = 0;
+  credit       = 0;
+  metrics      = {};
+  next_metrics = {};
 }
 
-void data_sim_nr::step(uint32_t                         tti,
+bool data_sim_nr::step(uint32_t                         tti,
                        uint32_t                         lcid_,
                        uint16_t                         rnti_,
                        const srsran_carrier_nr_t&       carrier,
@@ -73,17 +75,19 @@ void data_sim_nr::step(uint32_t                         tti,
     if (active()) {
       reset();
     }
-    return;
+    return false;
   }
 
   std::lock_guard<std::mutex> lock(mutex);
   if (lcid != lcid_ || rnti != rnti_ || nof_prb != carrier.nof_prb ||
       slots_per_ms != SRSRAN_NSLOTS_PER_SF_NR(carrier.scs)) {
-    nof_prb      = carrier.nof_prb;
-    slots_per_ms = SRSRAN_NSLOTS_PER_SF_NR(carrier.scs);
-    rnti         = rnti_;
-    credit       = 0;
-    metrics      = {};
+    nof_prb          = carrier.nof_prb;
+    slots_per_ms     = SRSRAN_NSLOTS_PER_SF_NR(carrier.scs);
+    rnti             = rnti_;
+    credit           = 0;
+    window_start_tti = tti;
+    metrics          = {};
+    next_metrics     = {};
     // Bootstrap the BSR estimate with a single layer, 64-QAM and 36 DM-RS REs per PRB.
     // Actual grants refine the conversion. The target itself is independent of MCS.
     uint32_t re          = nof_prb * (SRSRAN_NSYMB_PER_SLOT_NR * SRSRAN_NRE - 36);
@@ -102,6 +106,7 @@ void data_sim_nr::step(uint32_t                         tti,
   // Bound demand when the scheduler is busy. Never accumulate an unbounded catch-up burst.
   double limit = 20.0 * slots_per_ms * nof_prb * SRSRAN_NSYMB_PER_SLOT_NR;
   credit       = std::min(limit, credit + available * args.percent / 100.0);
+  return metrics.duration_ms >= report_period_ms;
 }
 
 uint32_t data_sim_nr::buffer_state(uint32_t channel, uint32_t real_bytes)
@@ -110,6 +115,9 @@ uint32_t data_sim_nr::buffer_state(uint32_t channel, uint32_t real_bytes)
     return real_bytes;
   }
   std::lock_guard<std::mutex> lock(mutex);
+  if (lcid != channel) {
+    return real_bytes;
+  }
   // Level 31 of the short BSR represents more than 150000 bytes.
   uint32_t bytes =
       args.percent == 100 ? 150001U : static_cast<uint32_t>(std::ceil(std::max(0.0, credit) * bytes_per_prb_symbol));
@@ -125,6 +133,9 @@ bool data_sim_nr::discard_sdu(uint32_t channel)
     return false;
   }
   std::lock_guard<std::mutex> lock(mutex);
+  if (lcid != channel) {
+    return false;
+  }
   ++metrics.dropped_sdus;
   return true;
 }
@@ -136,7 +147,22 @@ void data_sim_nr::fill_padding(uint8_t* dest, uint32_t len) const
   }
 }
 
-void data_sim_nr::grant(uint32_t prbs,
+data_sim_nr::metrics_t* data_sim_nr::metrics_for_slot(uint32_t slot)
+{
+  // PHY workers prepare PUSCH several slots ahead of the stack clock. Count a grant
+  // in its scheduled subframe, even across the SFN wrap or a reporting boundary.
+  if (!active()) {
+    return nullptr;
+  }
+  uint32_t elapsed = TTI_SUB(slot / slots_per_ms, window_start_tti);
+  if (elapsed < report_period_ms) {
+    return &metrics;
+  }
+  return elapsed < 2 * report_period_ms ? &next_metrics : nullptr;
+}
+
+void data_sim_nr::grant(uint32_t slot,
+                        uint32_t prbs,
                         uint32_t symbols,
                         uint32_t tbs,
                         uint32_t rlc_bytes,
@@ -147,8 +173,12 @@ void data_sim_nr::grant(uint32_t prbs,
     return;
   }
   std::lock_guard<std::mutex> lock(mutex);
-  uint32_t                    used   = prbs * symbols;
-  double                      charge = used;
+  metrics_t*                  m = metrics_for_slot(slot);
+  if (m == nullptr) {
+    return;
+  }
+  uint32_t used   = prbs * symbols;
+  double   charge = used;
   if (args.mode == data_sim_nr_args_t::mode_t::additive && rlc_bytes != 0) {
     // A mixed TB pays only for the simulated share. SDUs have priority at the multiplexer.
     charge *= static_cast<double>(padding_bytes) / tbs;
@@ -157,32 +187,37 @@ void data_sim_nr::grant(uint32_t prbs,
   double limit = 10.0 * slots_per_ms * nof_prb * SRSRAN_NSYMB_PER_SLOT_NR;
   credit       = std::max(-limit, credit - charge);
 
-  ++metrics.pusch_slots;
-  metrics.granted += used;
-  metrics.prbs += prbs;
+  ++m->pusch_slots;
+  m->granted += used;
+  m->prbs += prbs;
   if (retx) {
-    ++metrics.retx;
+    ++m->retx;
     return;
   }
-  metrics.rlc_bytes += rlc_bytes;
-  metrics.padding_bytes += padding_bytes;
+  m->rlc_bytes += rlc_bytes;
+  m->padding_bytes += padding_bytes;
   bytes_per_prb_symbol += (static_cast<double>(tbs) / used - bytes_per_prb_symbol) / 8.0;
 }
 
-void data_sim_nr::encoded(uint64_t duration_ns, bool cacheable, bool hit)
+void data_sim_nr::encoded(uint32_t slot, uint64_t duration_ns, bool cacheable, bool hit)
 {
   std::lock_guard<std::mutex> lock(mutex);
-  ++metrics.encoded;
-  metrics.encode_ns += duration_ns;
-  metrics.cache_hits += cacheable && hit;
-  metrics.cache_misses += cacheable && !hit;
+  metrics_t*                  m = metrics_for_slot(slot);
+  if (m != nullptr) {
+    ++m->encoded;
+    m->encode_ns += duration_ns;
+    m->cache_hits += cacheable && hit;
+    m->cache_misses += cacheable && !hit;
+  }
 }
 
 data_sim_nr::metrics_t data_sim_nr::take_metrics()
 {
   std::lock_guard<std::mutex> lock(mutex);
   metrics_t                   result = metrics;
-  metrics                            = {};
+  window_start_tti                   = TTI_ADD(window_start_tti, metrics.duration_ms);
+  metrics                            = next_metrics;
+  next_metrics                       = {};
   return result;
 }
 

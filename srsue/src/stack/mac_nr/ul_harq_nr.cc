@@ -322,7 +322,8 @@ void ul_harq_entity_nr::ul_harq_process_nr::generate_tx(mac_interface_phy_nr::tb
   action->tb.softbuffer = &softbuffer;
 
   if (simulated) {
-    harq_entity->data_sim->grant(current_grant.nof_prb,
+    harq_entity->data_sim->grant(current_grant.tti,
+                                 current_grant.nof_prb,
                                  current_grant.nof_symbols,
                                  current_grant.tbs,
                                  pdu_info.rlc_bytes,

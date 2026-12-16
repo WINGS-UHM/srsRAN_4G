@@ -96,7 +96,6 @@ void mac_nr::reset()
   logger.info("Resetting MAC-NR");
 
   data_sim.reset();
-  data_sim_ttis = 0;
   logical_channels.clear();
   mac_buffer_states.reset();
   // TODO: Implement all the steps in 5.9
@@ -124,17 +123,11 @@ void mac_nr::step_data_sim(uint32_t tti, uint32_t lcid, const srsran::phy_cfg_nr
                                                [lcid](const auto& lc) { return lc.lcid == lcid; })) {
     lcid = 0;
   }
-  data_sim.step(tti, lcid, get_crnti(), cfg.carrier, cfg.duplex);
-  if (!data_sim.active()) {
-    data_sim_ttis = 0;
-    return;
-  }
-  if (++data_sim_ttis < 1000) {
+  if (!data_sim.step(tti, lcid, get_crnti(), cfg.carrier, cfg.duplex)) {
     return;
   }
 
-  data_sim_ttis = 0;
-  auto m        = data_sim.take_metrics();
+  auto m = data_sim.take_metrics();
   // Report in radio time even when a simulated cell is running slower than real time.
   std::string report = fmt::format(
       "NR data_sim mode={} target={}% granted={:.1f}% slots={}/{} avg_prb={:.1f} retx={} padding={} B rlc={} B "

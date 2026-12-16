@@ -153,7 +153,7 @@ public:
    * @param action Pointer to the TB action to be filled by MAC
    */
   virtual void new_grant_ul(const uint32_t cc_idx, const mac_nr_grant_ul_t& grant, tb_action_ul_t* action) = 0;
-  virtual void pusch_encoded(uint64_t duration_ns, bool cacheable, bool hit) {}
+  virtual void pusch_encoded(uint32_t slot, uint64_t duration_ns, bool cacheable, bool hit) {}
 
   /**
    * @brief Indicate the successful transmission of a PRACH.

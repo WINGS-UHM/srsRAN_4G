@@ -157,9 +157,9 @@ public:
   {
     mac_nr.new_grant_ul(cc_idx, grant, action);
   }
-  void pusch_encoded(uint64_t duration_ns, bool cacheable, bool hit) final
+  void pusch_encoded(uint32_t slot, uint64_t duration_ns, bool cacheable, bool hit) final
   {
-    mac_nr.pusch_encoded(duration_ns, cacheable, hit);
+    mac_nr.pusch_encoded(slot, duration_ns, cacheable, hit);
   }
 
   void prach_sent(uint32_t tti, uint32_t s_id, uint32_t t_id, uint32_t f_id, uint32_t ul_carrier_id) final

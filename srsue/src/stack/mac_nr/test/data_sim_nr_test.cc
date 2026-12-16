@@ -60,11 +60,11 @@ static int test_modes()
     TESTASSERT(sim.buffer_state(4, demand * 2) == (adaptive ? demand * 2 : demand * 3));
 
     // A real grant consumes the baseline only in adaptive and exclusive modes.
-    sim.grant(25, 14, 2000, 2000, 0, false);
+    sim.grant(3, 25, 14, 2000, 2000, 0, false);
     TESTASSERT((sim.buffer_state(4, 0) > 0) == (args.mode == data_sim_nr_args_t::mode_t::additive));
-    sim.grant(30, 14, 2400, 1100, 1290, false);
+    sim.grant(4, 30, 14, 2400, 1100, 1290, false);
     TESTASSERT(sim.buffer_state(4, 0) == 0);
-    sim.grant(30, 14, 2400, 1100, 1290, true);
+    sim.grant(5, 30, 14, 2400, 1100, 1290, true);
     auto m = sim.take_metrics();
     TESTASSERT(m.pusch_slots == 3 && m.retx == 1 && m.prbs == 85);
     TESTASSERT(m.rlc_bytes == 3100 && m.padding_bytes == 1290);
@@ -89,7 +89,7 @@ static int test_grid()
   for (uint32_t tti = 10200; tti < 10300; ++tti) {
     sim.step(tti % 10240, 4, 0x4601, carrier, duplex);
     if (sim.buffer_state(4, 0) > 0) {
-      sim.grant(51, 14, 4612, 0, 4609, false);
+      sim.grant(2 * (tti % 10240), 51, 14, 4612, 0, 4609, false);
     }
   }
   auto m = sim.take_metrics();
@@ -119,6 +119,54 @@ static int test_grid()
   carrier.nof_prb = 24;
   sim.step(0, 4, 0x4602, carrier, duplex);
   TESTASSERT(sim.buffer_state(4, 0) == 0);
+
+  // An FR2 frame includes eight 1.25 ms periods at 120 kHz SCS.
+  carrier.scs                   = srsran_subcarrier_spacing_120kHz;
+  carrier.nof_prb               = 32;
+  duplex                        = make_duplex();
+  duplex.tdd.pattern1.period_ms = 0;
+  duplex.tdd.pattern1.period_us = 1250;
+  for (uint32_t tti = 0; tti < 10; ++tti) {
+    sim.step(tti, 4, 0x4602, carrier, duplex);
+  }
+  m = sim.take_metrics();
+  TESTASSERT(m.duration_ms == 10 && m.ul_slots == 56 && m.available == 56 * 14 * 32);
+  return SRSRAN_SUCCESS;
+}
+
+static int test_reporting_interval()
+{
+  data_sim_nr        sim;
+  data_sim_nr_args_t args;
+  auto               carrier = make_carrier();
+  auto               duplex  = make_duplex();
+  carrier.scs                = srsran_subcarrier_spacing_15kHz;
+  duplex.mode                = SRSRAN_DUPLEX_MODE_FDD;
+  args.percent               = 100;
+  TESTASSERT(sim.init(args));
+
+  // Four subframes of lookahead, one SFN wrap and two consecutive reporting intervals.
+  for (uint32_t i = 0; i < 2000; ++i) {
+    uint32_t tti   = (10000 + i) % 10240;
+    uint32_t slot  = (tti + 4) % 10240;
+    bool     ready = sim.step(tti, 4, 0x4601, carrier, duplex);
+    sim.grant(slot, 51, 14, 4612, 0, 4609, false);
+    sim.encoded(slot, 1000, true, true);
+    TESTASSERT(ready == (i % 1000 == 999));
+    if (ready) {
+      auto m = sim.take_metrics();
+      TESTASSERT(m.duration_ms == 1000 && m.ul_slots == 1000);
+      TESTASSERT(m.pusch_slots == (i == 999 ? 996 : 1000));
+      TESTASSERT(m.granted == m.pusch_slots * 51 * 14);
+      TESTASSERT(m.encoded == m.pusch_slots && m.cache_hits == m.encoded && m.encode_ns == 1000 * m.encoded);
+    }
+  }
+  // Never carry a previous connection's lookahead into a new session.
+  sim.reset();
+  sim.encoded(1760, 1000, true, true);
+  sim.step(1760, 4, 0x4602, carrier, duplex);
+  auto m = sim.take_metrics();
+  TESTASSERT(m.pusch_slots == 0 && m.encoded == 0);
   return SRSRAN_SUCCESS;
 }
 
@@ -134,7 +182,7 @@ static int test_full_buffer()
   sim.fill_padding(b.data(), b.size());
   TESTASSERT(a == b);
   for (uint32_t n = 0; n < 100; n++) {
-    sim.grant(51, 14, 4612, 0, 4609, false);
+    sim.grant(3 + n, 51, 14, 4612, 0, 4609, false);
     TESTASSERT(sim.buffer_state(4, 0) > 150000);
   }
   ++args.seed;
@@ -148,6 +196,7 @@ int main()
 {
   TESTASSERT(test_modes() == SRSRAN_SUCCESS);
   TESTASSERT(test_grid() == SRSRAN_SUCCESS);
+  TESTASSERT(test_reporting_interval() == SRSRAN_SUCCESS);
   TESTASSERT(test_full_buffer() == SRSRAN_SUCCESS);
   return SRSRAN_SUCCESS;
 }

@@ -54,9 +54,9 @@ public:
   void tb_decoded(const uint32_t cc_idx, const mac_nr_grant_dl_t& grant, tb_action_dl_result_t result);
   void new_grant_dl(const uint32_t cc_idx, const mac_nr_grant_dl_t& grant, tb_action_dl_t* action);
   void new_grant_ul(const uint32_t cc_idx, const mac_nr_grant_ul_t& grant, tb_action_ul_t* action);
-  void pusch_encoded(uint64_t duration_ns, bool cacheable, bool hit) final
+  void pusch_encoded(uint32_t slot, uint64_t duration_ns, bool cacheable, bool hit) final
   {
-    data_sim.encoded(duration_ns, cacheable, hit);
+    data_sim.encoded(slot, duration_ns, cacheable, hit);
   }
   void prach_sent(const uint32_t tti,
                   const uint32_t s_id,
@@ -150,7 +150,6 @@ private:
   srslog::basic_logger& logger;
   mac_nr_args_t         args = {};
   data_sim_nr           data_sim;
-  uint32_t              data_sim_ttis = 0;
 
   std::atomic<bool> started = {false};
 

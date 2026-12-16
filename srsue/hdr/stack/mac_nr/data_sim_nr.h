@@ -48,7 +48,8 @@ public:
   bool active() const { return lcid.load() != 0; }
 
   /// Called once per subframe. LCID zero indicates that the data bearer is unavailable.
-  void      step(uint32_t                         tti,
+  /// Returns true when a full reporting interval is available.
+  bool      step(uint32_t                         tti,
                  uint32_t                         lcid_,
                  uint16_t                         rnti_,
                  const srsran_carrier_nr_t&       carrier,
@@ -56,11 +57,20 @@ public:
   uint32_t  buffer_state(uint32_t channel, uint32_t real_bytes);
   bool      discard_sdu(uint32_t channel);
   void      fill_padding(uint8_t* dest, uint32_t len) const;
-  void      grant(uint32_t prbs, uint32_t symbols, uint32_t tbs, uint32_t rlc_bytes, uint32_t padding_bytes, bool retx);
-  void      encoded(uint64_t duration_ns, bool cacheable, bool hit);
+  void      grant(uint32_t slot,
+                  uint32_t prbs,
+                  uint32_t symbols,
+                  uint32_t tbs,
+                  uint32_t rlc_bytes,
+                  uint32_t padding_bytes,
+                  bool     retx);
+  void      encoded(uint32_t slot, uint64_t duration_ns, bool cacheable, bool hit);
   metrics_t take_metrics();
 
 private:
+  static constexpr uint32_t report_period_ms = 1000;
+  metrics_t*                metrics_for_slot(uint32_t slot);
+
   data_sim_nr_args_t    args;
   std::vector<uint8_t>  payload;
   std::atomic<uint32_t> lcid = {0};
@@ -70,7 +80,9 @@ private:
   uint32_t              slots_per_ms         = 0;
   double                credit               = 0; // PRB-symbols
   double                bytes_per_prb_symbol = 0;
+  uint32_t              window_start_tti     = 0;
   metrics_t             metrics;
+  metrics_t             next_metrics;
 };
 
 } // namespace srsue
