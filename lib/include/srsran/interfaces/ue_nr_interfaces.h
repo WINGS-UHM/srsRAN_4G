@@ -94,6 +94,8 @@ public:
     uint8_t  ndi;          // Raw new data indicator extracted from DCI
     uint8_t  rv;           // Redundancy Version
     bool     is_rar_grant; // True if grant comes from RAR
+    uint32_t nof_prb;      // Scheduled PUSCH allocation
+    uint32_t nof_symbols;
   } mac_nr_grant_ul_t;
 
   /// For UL, payload buffer remains in MAC
@@ -102,6 +104,10 @@ public:
     uint32_t                rv;
     srsran::byte_buffer_t*  payload;
     srsran_softbuffer_tx_t* softbuffer;
+    uint8_t*                  large_payload; ///< HARQ storage when TBS exceeds the byte buffer.
+    srsran_sch_nr_tx_cache_t* tx_cache;      ///< Optional cache for repeatable UL-SCH transport blocks.
+    bool                      measure_time;
+    uint8_t*                  data() const { return payload ? payload->msg : large_payload; }
   } tb_ul_t;
 
   /// Struct provided by MAC with all necessary information for PHY
@@ -147,6 +153,7 @@ public:
    * @param action Pointer to the TB action to be filled by MAC
    */
   virtual void new_grant_ul(const uint32_t cc_idx, const mac_nr_grant_ul_t& grant, tb_action_ul_t* action) = 0;
+  virtual void pusch_encoded(uint64_t duration_ns, bool cacheable, bool hit) {}
 
   /**
    * @brief Indicate the successful transmission of a PRACH.

@@ -4,6 +4,7 @@
 #ifndef SRSUE_UE_STACK_BASE_H
 #define SRSUE_UE_STACK_BASE_H
 
+#include "mac_nr/data_sim_nr.h"
 #include "rrc/rrc_config.h"
 #include "rrc_nr/rrc_nr_config.h"
 #include "srsue/hdr/stack/upper/nas_config.h"
@@ -45,12 +46,17 @@ typedef struct {
   int stack_hex_limit;
 } stack_log_args_t;
 
+struct mac_nr_args_t {
+  data_sim_nr_args_t data_sim;
+};
+
 typedef struct {
   pkt_trace_args_t pkt_trace;
   stack_log_args_t log;
   usim_args_t      usim;
   rrc_args_t       rrc;
   rrc_nr_args_t    rrc_nr;
+  mac_nr_args_t    mac_nr;
   std::string      ue_category_str;
   nas_args_t       nas;
   nas_5g_args_t    nas_5g;

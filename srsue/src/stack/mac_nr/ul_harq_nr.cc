@@ -15,8 +15,9 @@ ul_harq_entity_nr::ul_harq_entity_nr(const uint8_t          cc_idx_,
   mac(mac_), mux(mux_), logger(srslog::fetch_basic_logger("MAC"))
 {}
 
-int ul_harq_entity_nr::init()
+int ul_harq_entity_nr::init(data_sim_nr* data_sim_)
 {
+  data_sim            = data_sim_;
   uint32_t proc_count = 0;
   for (auto& proc : harq_procs) {
     if (not proc.init(proc_count++, this)) {
@@ -82,7 +83,7 @@ void ul_harq_entity_nr::new_grant_ul(const mac_interface_phy_nr::mac_nr_grant_ul
     logger.warning("Received grant for unknown rnti=0x%x", grant.rnti);
   }
 
-  srsran_expect(action->tb.enabled ? action->tb.payload != nullptr : true,
+  srsran_expect(action->tb.enabled ? action->tb.data() != nullptr : true,
                 "UL action enabled but no HARQ buffer provided");
 }
 
@@ -124,6 +125,10 @@ bool ul_harq_entity_nr::ul_harq_process_nr::init(uint32_t pid_, ul_harq_entity_n
 
   pid         = pid_;
   harq_entity = entity_;
+  if (harq_entity->data_sim) {
+    large_buffer.reserve(SRSRAN_SLOT_MAX_NOF_BITS_NR / 8);
+    tx_cache = std::make_unique<srsran_sch_nr_tx_cache_t>();
+  }
 
   is_initiated = true;
 
@@ -134,6 +139,11 @@ void ul_harq_entity_nr::ul_harq_process_nr::reset()
 {
   nof_retx      = 0;
   harq_buffer   = nullptr;
+  large_buffer.clear();
+  simulated = false;
+  if (tx_cache) {
+    tx_cache->softbuffer = nullptr;
+  }
   current_grant = {};
   reset_ndi();
 }
@@ -173,23 +183,45 @@ void ul_harq_entity_nr::ul_harq_process_nr::new_grant_ul(const mac_interface_phy
 
   // Checks in 5.4.2.1
   if ((grant.rnti != harq_entity->mac->get_temp_crnti() &&
-       ndi_toggled) || // If not addressed to T-CRNTI and NDI toggled
-      (grant.rnti == harq_entity->mac->get_crnti() &&
-       harq_buffer == nullptr) || // If addressed to C-RNTI and buffer is empty
-      (grant.is_rar_grant)        // Grant received in a RAR
+       ndi_toggled) ||                                              // If not addressed to T-CRNTI and NDI toggled
+      (grant.rnti == harq_entity->mac->get_crnti() && !has_tb()) || // If addressed to C-RNTI and buffer is empty
+      (grant.is_rar_grant)                                          // Grant received in a RAR
   ) {
     // new transmission
 
+    simulated = harq_entity->data_sim && harq_entity->data_sim->active() && !grant.is_rar_grant &&
+                grant.rnti == harq_entity->mac->get_crnti() && !harq_entity->mux->msg3_is_pending();
+    if (tx_cache && current_grant.rnti != grant.rnti) {
+      tx_cache->softbuffer = nullptr;
+    }
+    large_buffer.clear();
     if (grant.is_rar_grant) {
       // generate new PDU (Msg3)
       harq_buffer = harq_entity->mux->get_msg3(grant.tbs);
+    } else if (simulated && grant.tbs > SRSRAN_MAX_TBSIZE_BITS / 8) {
+      // The one-layer NR grid may exceed the size of the generic LTE byte buffer.
+      harq_buffer.reset();
+      if (grant.tbs > SRSRAN_SLOT_MAX_NOF_BITS_NR / 8) {
+        logger.error("Invalid UL grant size %u", grant.tbs);
+        return;
+      }
+      large_buffer.resize(grant.tbs);
+      if (!harq_entity->mux->get_pdu(large_buffer, pdu_info)) {
+        large_buffer.clear();
+        return;
+      }
     } else {
       // generate new PDU (normal UL)
-      harq_buffer = harq_entity->mux->get_pdu(grant.tbs);
+      harq_buffer = harq_entity->mux->get_pdu(grant.tbs, simulated ? &pdu_info : nullptr);
     }
 
     // 3> if a MAC PDU to transmit has been obtained
-    if (harq_buffer != nullptr) {
+    if (has_tb()) {
+      if (simulated) {
+        // Keep all SDUs, control elements and the padding subheader intact.
+        uint8_t* bytes = harq_buffer ? harq_buffer->msg : large_buffer.data();
+        harq_entity->data_sim->fill_padding(bytes + grant.tbs - pdu_info.padding_bytes, pdu_info.padding_bytes);
+      }
       // 4> deliver the MAC PDU
       // 4> instruct the identified HARQ process to trigger a new transmission;
       generate_new_tx(grant, action);
@@ -200,9 +232,14 @@ void ul_harq_entity_nr::ul_harq_process_nr::new_grant_ul(const mac_interface_phy
     }
   } else {
     // retransmission
-    if (harq_buffer == nullptr) {
+    if (!has_tb()) {
       // ignore the UL grant
       logger.info("UL %d:  HARQ buffer empty. Ignoring grant.", pid);
+      return;
+    }
+    if (grant.tbs != current_grant.tbs) {
+      logger.warning(
+          "UL %d: Ignoring retransmission with a different TBS (%u != %u)", pid, grant.tbs, current_grant.tbs);
       return;
     }
 
@@ -281,8 +318,26 @@ void ul_harq_entity_nr::ul_harq_process_nr::generate_tx(mac_interface_phy_nr::tb
   action->tb.rv         = current_grant.rv;
   action->tb.enabled    = true;
   action->tb.payload    = harq_buffer.get();
+  action->tb.large_payload = large_buffer.empty() ? nullptr : large_buffer.data();
   action->tb.softbuffer = &softbuffer;
 
+  if (simulated) {
+    harq_entity->data_sim->grant(current_grant.nof_prb,
+                                 current_grant.nof_symbols,
+                                 current_grant.tbs,
+                                 pdu_info.rlc_bytes,
+                                 pdu_info.padding_bytes,
+                                 nof_retx > 1);
+    action->tb.measure_time = true;
+    if (pdu_info.rlc_bytes == 0 && pdu_info.padding_bytes > 0) {
+      // A cache miss overwrites every code block. Keep the softbuffer intact for a possible hit.
+      action->tb.tx_cache = tx_cache.get();
+      return;
+    }
+  }
+  if (tx_cache) {
+    tx_cache->softbuffer = nullptr;
+  }
   srsran_softbuffer_tx_reset(&softbuffer);
 }
 

@@ -128,6 +128,9 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
   bool        use_standard_lte_rates = false;
   uint32_t    nr_bandwidth_mhz       = 0;
   std::string scs_khz, ssb_scs_khz; // temporary value to store integer
+  std::string data_sim_mode;
+  int64_t     data_sim_percent = 0;
+  int64_t     data_sim_seed    = 42;
   std::string cfr_mode;
 
   // Command line only options
@@ -202,6 +205,9 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     ("rat.nr.nof_prb",      bpo::value<uint32_t>(&args->stack.rrc_nr.nof_prb)->default_value(52),                 "Actual NR carrier bandwidth in PRB")
     ("rat.nr.scs",          bpo::value<string>(&scs_khz)->default_value("15"),                                    "Initial common subcarrier spacing in kHz")
     ("rat.nr.ssb_scs",      bpo::value<string>(&ssb_scs_khz)->default_value("15"),                                "SSB subcarrier spacing in kHz")
+    ("rat.nr.data_sim",      bpo::value<int64_t>(&data_sim_percent)->default_value(0),                            "Target NR SA uplink resource use in percent (0 disables simulation)")
+    ("rat.nr.data_sim_mode", bpo::value<string>(&data_sim_mode)->default_value("exclusive"),                      "Uplink simulation mode (exclusive, adaptive or additive)")
+    ("rat.nr.data_sim_seed", bpo::value<int64_t>(&data_sim_seed)->default_value(42),                              "Seed for repeatable NR MAC padding")
 
     ("rrc.feature_group", bpo::value<uint32_t>(&args->stack.rrc.feature_group)->default_value(0xe6041000),                       "Hex value of the featureGroupIndicators field in the"
                                                                                                                                  "UECapabilityInformation message. Default 0xe6041000")
@@ -720,6 +726,25 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
   const bool sa  = args->phy.nof_lte_carriers == 0 && args->phy.nof_nr_carriers > 0;
   const bool n78 = sa && nr.supported_bands_nr_str == "78";
   const bool n257 = sa && nr.supported_bands_nr_str == "257";
+  auto&      data_sim = args->stack.mac_nr.data_sim;
+  if (data_sim_percent < 0 || data_sim_percent > 100) {
+    cout << "rat.nr.data_sim must be an integer from 0 to 100." << endl;
+    return SRSRAN_ERROR;
+  }
+  if (!data_sim.set_mode(data_sim_mode)) {
+    cout << "rat.nr.data_sim_mode must be exclusive, adaptive or additive." << endl;
+    return SRSRAN_ERROR;
+  }
+  if (data_sim_seed < 0 || data_sim_seed > UINT32_MAX) {
+    cout << "rat.nr.data_sim_seed must be an integer from 0 to 4294967295." << endl;
+    return SRSRAN_ERROR;
+  }
+  data_sim.percent = static_cast<uint32_t>(data_sim_percent);
+  data_sim.seed    = static_cast<uint32_t>(data_sim_seed);
+  if (data_sim.percent != 0 && (!sa || args->phy.nof_nr_carriers != 1)) {
+    cout << "rat.nr.data_sim requires a single NR standalone carrier." << endl;
+    return SRSRAN_ERROR;
+  }
   for (const std::string key : {"rf.dl_freq_Hz", "rf.ul_freq_Hz"}) {
     if (!vm.count(key)) {
       continue;

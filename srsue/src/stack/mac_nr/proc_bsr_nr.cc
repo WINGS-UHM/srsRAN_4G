@@ -57,6 +57,7 @@ void proc_bsr_nr::reset()
   timer_retx.stop();
 
   lcg_priorities.clear();
+  buffer_state.reset();
 
   triggered_bsr_type = NONE;
 }
@@ -122,8 +123,9 @@ bool proc_bsr_nr::check_any_channel()
 // Checks if only one logical channel has data avaiable for Tx
 bool proc_bsr_nr::check_new_data(const mac_buffer_states_t& new_buffer_state)
 {
-  for (const auto& lcg : buffer_state.lcg_buffer_size) {
-    if (lcg.second == 0 and new_buffer_state.lcg_buffer_size.at(lcg.first) > 0) {
+  for (const auto& lcg : new_buffer_state.lcg_buffer_size) {
+    auto previous = buffer_state.lcg_buffer_size.find(lcg.first);
+    if (lcg.second > 0 && previous != buffer_state.lcg_buffer_size.end() && previous->second == 0) {
       logger.debug("BSR:   New data available for LCG=%d", lcg.first);
       return true;
     }
@@ -227,7 +229,7 @@ void proc_bsr_nr::set_padding_bytes(uint32_t nof_bytes)
   }
 }
 
-int proc_bsr_nr::setup_lcid(uint32_t lcid, uint32_t new_lcg, uint32_t priority)
+int proc_bsr_nr::setup_lcid(uint32_t lcid, uint32_t new_lcg, uint32_t priority, bool track_initial_demand)
 {
   // TODO: move 4G implementation to base class
   if (new_lcg > srsran::mac_sch_subpdu_nr::max_num_lcg_lbsr) {
@@ -245,7 +247,11 @@ int proc_bsr_nr::setup_lcid(uint32_t lcid, uint32_t new_lcg, uint32_t priority)
     return SRSRAN_ERROR;
   }
 
-  it->second = new_lcg;
+  lcg_priorities[priority] = new_lcg;
+  if (track_initial_demand) {
+    // A simulated queue may already be nonempty on its first tick.
+    buffer_state.lcg_buffer_size.emplace(new_lcg, 0);
+  }
 
   return SRSRAN_SUCCESS;
 }

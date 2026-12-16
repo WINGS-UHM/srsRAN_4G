@@ -36,14 +36,20 @@ public:
   int setup_lcid(const srsran::logical_channel_config_t& config);
 
   // Interface of UL HARQ
-  srsran::unique_byte_buffer_t get_pdu(uint32_t max_pdu_len);
+  struct pdu_info_t {
+    uint32_t rlc_bytes     = 0;
+    uint32_t padding_bytes = 0; // Excludes the padding subheader.
+  };
+  srsran::unique_byte_buffer_t get_pdu(uint32_t max_pdu_len, pdu_info_t* info = nullptr);
+  bool                         get_pdu(srsran::span<uint8_t> payload, pdu_info_t& info);
 
   // Interface for BSR procedure
   void generate_bsr_mac_ce(const srsran::bsr_format_nr_t& format);
 
 private:
   // internal helper methods
-  srsran::unique_byte_buffer_t pdu_get_nolock(uint32_t max_pdu_len);
+  srsran::unique_byte_buffer_t pdu_get_nolock(uint32_t max_pdu_len, pdu_info_t* info = nullptr);
+  void                         pack_pdu(srsran::span<uint8_t> payload, pdu_info_t* info);
 
   // ctor configured members
   mac_interface_mux_nr& mac;

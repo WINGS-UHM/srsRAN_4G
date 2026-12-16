@@ -42,6 +42,18 @@ add_test(srsue_version srsue --version)
 add_test(srsue_help srsue --help)
 endif(NOT SRSGUI_FOUND)
 
+function(add_invalid_data_sim_test name diagnostic)
+  add_test(ue_data_sim_${name} srsue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq ${ARGN})
+  set_tests_properties(ue_data_sim_${name} PROPERTIES PASS_REGULAR_EXPRESSION "${diagnostic}" TIMEOUT 10 LABELS "srsue;nr")
+endfunction()
+add_invalid_data_sim_test(negative "data_sim must be an integer" --rat.nr.data_sim=-1)
+add_invalid_data_sim_test(too_high "data_sim must be an integer" --rat.nr.data_sim=101)
+add_invalid_data_sim_test(mode "data_sim_mode must be" --rat.nr.data_sim_mode=invalid)
+add_invalid_data_sim_test(seed "data_sim_seed must be" --rat.nr.data_sim_seed=4294967296)
+add_invalid_data_sim_test(lte "requires a single NR standalone" --rat.nr.data_sim=20)
+add_invalid_data_sim_test(nsa "requires a single NR standalone" --rat.nr.nof_carriers=1 --rat.nr.data_sim=20)
+add_invalid_data_sim_test(multi_carrier "requires a single NR standalone" --rat.eutra.nof_carriers=0 --rat.nr.nof_carriers=2 --rat.nr.data_sim=20)
+
 # Invalid n78 grids must be rejected by the argument parser before opening a radio.
 function(add_n78_invalid_config_test name)
   add_test(${name} srsue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq

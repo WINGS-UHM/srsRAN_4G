@@ -4,6 +4,7 @@
 #ifndef SRSRAN_MAC_SCH_PDU_NR_H
 #define SRSRAN_MAC_SCH_PDU_NR_H
 
+#include "srsran/adt/span.h"
 #include "srsran/common/byte_buffer.h"
 #include "srsran/common/common.h"
 #include "srsran/config.h"
@@ -192,6 +193,8 @@ public:
   bool                     is_ulsch();
 
   int  init_tx(byte_buffer_t* buffer_, uint32_t pdu_len_, bool is_ulsch_ = false);
+  /// Write directly into a HARQ transport block, including grants larger than an LTE byte buffer.
+  int  init_tx(span<uint8_t> payload, bool is_ulsch_);
   void init_rx(bool ulsch_ = false);
 
   // Add SDU or CEs to PDU
@@ -217,6 +220,7 @@ private:
   std::vector<mac_sch_subpdu_nr> subpdus;
 
   byte_buffer_t*        buffer        = nullptr;
+  uint8_t*              tx_ptr        = nullptr;
   uint32_t              pdu_len       = 0;
   uint32_t              remaining_len = 0;
   srslog::basic_logger& logger;

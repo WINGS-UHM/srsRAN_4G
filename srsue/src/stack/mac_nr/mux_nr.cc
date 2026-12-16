@@ -30,6 +30,7 @@ void mux_nr::reset()
 {
   std::lock_guard<std::mutex> lock(mutex);
   this->logical_channels.clear();
+  add_bsr_ce = no_bsr;
 }
 
 int mux_nr::setup_lcid(const srsran::logical_channel_config_t& config)
@@ -38,7 +39,7 @@ int mux_nr::setup_lcid(const srsran::logical_channel_config_t& config)
   return mux_base::setup_lcid(config);
 }
 
-srsran::unique_byte_buffer_t mux_nr::pdu_get_nolock(uint32_t max_pdu_len)
+srsran::unique_byte_buffer_t mux_nr::pdu_get_nolock(uint32_t max_pdu_len, pdu_info_t* info)
 {
   // initialize MAC PDU
   srsran::unique_byte_buffer_t phy_tx_pdu = srsran::make_byte_buffer();
@@ -53,8 +54,17 @@ srsran::unique_byte_buffer_t mux_nr::pdu_get_nolock(uint32_t max_pdu_len)
     return nullptr;
   }
 
-  logger.debug("Building new MAC PDU (%d B)", max_pdu_len);
   tx_pdu.init_tx(phy_tx_pdu.get(), max_pdu_len, true);
+  pack_pdu({phy_tx_pdu->msg, max_pdu_len}, info);
+  return phy_tx_pdu;
+}
+
+void mux_nr::pack_pdu(srsran::span<uint8_t> payload, pdu_info_t* info)
+{
+  logger.debug("Building new MAC PDU (%zu B)", payload.size());
+  if (info) {
+    *info = {};
+  }
 
   if (msg3_is_pending() && mac.has_crnti()) {
     tx_pdu.add_crnti_ce(mac.get_crnti());
@@ -82,9 +92,10 @@ srsran::unique_byte_buffer_t mux_nr::pdu_get_nolock(uint32_t max_pdu_len)
       int32_t subpdu_header_len = (remaining_len >= srsran::mac_sch_subpdu_nr::MAC_SUBHEADER_LEN_THRESHOLD ? 3 : 2);
 
       // Read PDU from RLC (account for subPDU header)
-      int pdu_len = rlc->read_pdu(lc.lcid, rd, remaining_len - subpdu_header_len);
+      int read_len = std::min(remaining_len - subpdu_header_len, static_cast<int32_t>(rlc_buff->get_tailroom()));
+      int pdu_len  = rlc->read_pdu(lc.lcid, rd, read_len);
 
-      if (pdu_len > remaining_len) {
+      if (pdu_len > read_len) {
         logger.error("Can't add SDU of %d B. Available space %d B", pdu_len, remaining_len);
         break;
       } else {
@@ -97,6 +108,9 @@ srsran::unique_byte_buffer_t mux_nr::pdu_get_nolock(uint32_t max_pdu_len)
           if (tx_pdu.add_sdu(lc.lcid, rlc_buff->msg, rlc_buff->N_bytes) != SRSRAN_SUCCESS) {
             logger.error("Error packing MAC PDU");
             break;
+          }
+          if (info) {
+            info->rlc_bytes += pdu_len;
           }
 
           if (lc.lcid == 0 && msg3_is_pending()) {
@@ -134,6 +148,9 @@ srsran::unique_byte_buffer_t mux_nr::pdu_get_nolock(uint32_t max_pdu_len)
   // Lastly, add variable-sized MAC CEs
 
   // Pack PDU
+  if (info && tx_pdu.get_remaing_len() > 0) {
+    info->padding_bytes = tx_pdu.get_remaing_len() - 1;
+  }
   tx_pdu.pack();
 
   if (logger.info.enabled()) {
@@ -141,10 +158,8 @@ srsran::unique_byte_buffer_t mux_nr::pdu_get_nolock(uint32_t max_pdu_len)
     fmt::memory_buffer buff;
     tx_pdu.to_string(buff);
     logger.info("%s", srsran::to_c_str(buff));
-    logger.debug(phy_tx_pdu->msg, phy_tx_pdu->N_bytes, "Generated MAC PDU (%d B)", phy_tx_pdu->N_bytes);
+    logger.debug(payload.data(), payload.size(), "Generated MAC PDU (%zu B)", payload.size());
   }
-
-  return phy_tx_pdu;
 }
 
 void mux_nr::msg3_flush()
@@ -178,11 +193,21 @@ bool mux_nr::msg3_is_empty()
   return msg3_buff->N_bytes == 0;
 }
 
-srsran::unique_byte_buffer_t mux_nr::get_pdu(uint32_t max_pdu_len)
+srsran::unique_byte_buffer_t mux_nr::get_pdu(uint32_t max_pdu_len, pdu_info_t* info)
 {
   // Lock MAC PDU from current access from PHY workers (will be moved to UL HARQ)
   std::lock_guard<std::mutex> lock(mutex);
-  return pdu_get_nolock(max_pdu_len);
+  return pdu_get_nolock(max_pdu_len, info);
+}
+
+bool mux_nr::get_pdu(srsran::span<uint8_t> payload, pdu_info_t& info)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  if (tx_pdu.init_tx(payload, true) != SRSRAN_SUCCESS) {
+    return false;
+  }
+  pack_pdu(payload, &info);
+  return true;
 }
 
 srsran::unique_byte_buffer_t mux_nr::get_msg3(uint32_t max_pdu_len)

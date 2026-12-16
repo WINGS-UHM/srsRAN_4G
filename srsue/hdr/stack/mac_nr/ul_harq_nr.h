@@ -4,6 +4,7 @@
 #ifndef SRSUE_UL_HARQ_NR_H
 #define SRSUE_UL_HARQ_NR_H
 
+#include "data_sim_nr.h"
 #include "mux_nr.h"
 #include "proc_ra_nr.h"
 #include "srsran/common/interfaces_common.h"
@@ -19,7 +20,7 @@ class ul_harq_entity_nr
 public:
   ul_harq_entity_nr(const uint8_t cc_idx_, mac_interface_harq_nr* mac_, proc_ra_nr* ra_proc__, mux_nr* mux_);
 
-  int init();
+  int init(data_sim_nr* data_sim_ = nullptr);
 
   void reset();
   void reset_ndi();
@@ -78,6 +79,12 @@ private:
     srsran_softbuffer_tx_t softbuffer;
 
     std::unique_ptr<byte_buffer_t> harq_buffer = nullptr;
+    std::vector<uint8_t>                      large_buffer;
+    std::unique_ptr<srsran_sch_nr_tx_cache_t> tx_cache;
+    mux_nr::pdu_info_t                        pdu_info;
+    bool                                      simulated = false;
+
+    bool has_tb() const { return harq_buffer != nullptr || !large_buffer.empty(); }
 
     void save_grant(const mac_interface_phy_nr::mac_nr_grant_ul_t& grant);
 
@@ -92,6 +99,7 @@ private:
 
   mac_interface_harq_nr* mac = nullptr;
   mux_nr*                mux = nullptr;
+  data_sim_nr*           data_sim = nullptr;
   srslog::basic_logger&  logger;
 
   srsran::ul_harq_cfg_t harq_cfg = {};

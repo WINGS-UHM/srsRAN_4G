@@ -23,8 +23,6 @@ namespace srsue {
 
 class rlc_interface_mac;
 
-struct mac_nr_args_t {};
-
 class mac_nr final : public mac_interface_phy_nr,
                      public mac_interface_rrc_nr,
                      public mac_interface_proc_ra_nr,
@@ -41,6 +39,8 @@ public:
   void stop();
 
   void run_tti(const uint32_t tti);
+  void step_data_sim(uint32_t tti, uint32_t lcid, const srsran::phy_cfg_nr_t& cfg);
+  bool discard_data_sdu(uint32_t lcid) { return data_sim.discard_sdu(lcid); }
 
   void start_pcap(srsran::mac_pcap* pcap_);
 
@@ -54,6 +54,10 @@ public:
   void tb_decoded(const uint32_t cc_idx, const mac_nr_grant_dl_t& grant, tb_action_dl_result_t result);
   void new_grant_dl(const uint32_t cc_idx, const mac_nr_grant_dl_t& grant, tb_action_dl_t* action);
   void new_grant_ul(const uint32_t cc_idx, const mac_nr_grant_ul_t& grant, tb_action_ul_t* action);
+  void pusch_encoded(uint64_t duration_ns, bool cacheable, bool hit) final
+  {
+    data_sim.encoded(duration_ns, cacheable, hit);
+  }
   void prach_sent(const uint32_t tti,
                   const uint32_t s_id,
                   const uint32_t t_id,
@@ -145,6 +149,8 @@ private:
   srsran::mac_pcap*     pcap = nullptr;
   srslog::basic_logger& logger;
   mac_nr_args_t         args = {};
+  data_sim_nr           data_sim;
+  uint32_t              data_sim_ttis = 0;
 
   std::atomic<bool> started = {false};
 

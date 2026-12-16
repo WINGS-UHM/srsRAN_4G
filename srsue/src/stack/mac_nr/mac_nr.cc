@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "srsue/hdr/stack/mac_nr/mac_nr.h"
+#include "srsran/common/common_nr.h"
+#include "srsran/common/standard_streams.h"
 #include "srsran/interfaces/ue_rlc_interfaces.h"
 #include "srsran/interfaces/ue_rrc_interfaces.h"
 #include "srsran/mac/mac_rar_pdu_nr.h"
@@ -39,6 +41,10 @@ int mac_nr::init(const mac_nr_args_t&  args_,
   rlc  = rlc_;
   rrc  = rrc_;
 
+  if (!data_sim.init(args.data_sim)) {
+    return SRSRAN_ERROR;
+  }
+
   // Create Stack task dispatch queue
   stack_task_dispatch_queue = task_sched.make_task_queue();
 
@@ -62,7 +68,7 @@ int mac_nr::init(const mac_nr_args_t&  args_,
   }
 
   // Configure PCell HARQ entities
-  if (ul_harq.at(PCELL_CC_IDX)->init() != SRSRAN_SUCCESS) {
+  if (ul_harq.at(PCELL_CC_IDX)->init(args.data_sim.percent ? &data_sim : nullptr) != SRSRAN_SUCCESS) {
     logger.error("Couldn't initialize UL HARQ entity.");
     return SRSRAN_ERROR;
   }
@@ -89,6 +95,10 @@ void mac_nr::reset()
 {
   logger.info("Resetting MAC-NR");
 
+  data_sim.reset();
+  data_sim_ttis = 0;
+  logical_channels.clear();
+  mac_buffer_states.reset();
   // TODO: Implement all the steps in 5.9
   proc_bsr.reset();
   proc_sr.reset();
@@ -104,6 +114,47 @@ void mac_nr::reset()
       cc->reset();
     }
   }
+}
+
+void mac_nr::step_data_sim(uint32_t tti, uint32_t lcid, const srsran::phy_cfg_nr_t& cfg)
+{
+  // Wait for both the PDU session and the actual logical channel configuration.
+  if (!srsran::is_nr_drb(lcid) || std::none_of(logical_channels.begin(),
+                                               logical_channels.end(),
+                                               [lcid](const auto& lc) { return lc.lcid == lcid; })) {
+    lcid = 0;
+  }
+  data_sim.step(tti, lcid, get_crnti(), cfg.carrier, cfg.duplex);
+  if (!data_sim.active()) {
+    data_sim_ttis = 0;
+    return;
+  }
+  if (++data_sim_ttis < 1000) {
+    return;
+  }
+
+  data_sim_ttis = 0;
+  auto m        = data_sim.take_metrics();
+  // Report in radio time even when a simulated cell is running slower than real time.
+  std::string report = fmt::format(
+      "NR data_sim mode={} target={}% granted={:.1f}% slots={}/{} avg_prb={:.1f} retx={} padding={} B rlc={} B "
+      "dropped_sdus={} cache_hits={} cache_misses={} encode_us={:.1f} interval={} ms",
+      args.data_sim.mode_name(),
+      args.data_sim.percent,
+      m.available ? 100.0 * m.granted / m.available : 0,
+      m.pusch_slots,
+      m.ul_slots,
+      m.pusch_slots ? double(m.prbs) / m.pusch_slots : 0,
+      m.retx,
+      m.padding_bytes,
+      m.rlc_bytes,
+      m.dropped_sdus,
+      m.cache_hits,
+      m.cache_misses,
+      m.encoded ? m.encode_ns / (1000.0 * m.encoded) : 0,
+      m.duration_ms);
+  logger.info("%s", report.c_str());
+  srsran::console("%s\n", report.c_str());
 }
 
 void mac_nr::run_tti(const uint32_t tti)
@@ -134,6 +185,9 @@ void mac_nr::update_buffer_states()
   mac_buffer_states.reset();
   for (auto& channel : logical_channels) {
     uint32_t buffer_len = rlc->get_buffer_state(channel.lcid);
+    if (args.data_sim.percent) {
+      buffer_len = data_sim.buffer_state(channel.lcid, buffer_len);
+    }
     if (buffer_len > 0) {
       mac_buffer_states.nof_lcids_with_data++;
       if (channel.lcg != mac_buffer_states.last_non_zero_lcg) {
@@ -389,7 +443,7 @@ void mac_nr::new_grant_ul(const uint32_t cc_idx, const mac_nr_grant_ul_t& grant,
 
   // store PCAP
   if (action->tb.enabled && pcap) {
-    pcap->write_ul_crnti_nr(action->tb.payload->msg, action->tb.payload->N_bytes, grant.rnti, grant.pid, grant.tti);
+    pcap->write_ul_crnti_nr(action->tb.data(), grant.tbs, grant.rnti, grant.pid, grant.tti);
   }
 }
 
@@ -405,7 +459,8 @@ int mac_nr::setup_lcid(const srsran::logical_channel_config_t& config)
     return SRSRAN_ERROR;
   }
 
-  if (proc_bsr.setup_lcid(config.lcid, config.lcg, config.priority) != SRSRAN_SUCCESS) {
+  bool track_initial = args.data_sim.percent && srsran::is_nr_drb(config.lcid);
+  if (proc_bsr.setup_lcid(config.lcid, config.lcg, config.priority, track_initial) != SRSRAN_SUCCESS) {
     logger.error("Couldn't register logical channel at BSR procedure.");
     return SRSRAN_ERROR;
   }
@@ -418,7 +473,13 @@ int mac_nr::setup_lcid(const srsran::logical_channel_config_t& config)
               config.BSD,
               config.bucket_size);
 
-  // store full config
+  // A bearer reconfiguration replaces the previous queue mapping.
+  for (auto& channel : logical_channels) {
+    if (channel.lcid == config.lcid) {
+      channel = config;
+      return SRSRAN_SUCCESS;
+    }
+  }
   logical_channels.push_back(config);
 
   return SRSRAN_SUCCESS;

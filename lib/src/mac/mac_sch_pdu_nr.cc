@@ -455,12 +455,7 @@ void mac_sch_pdu_nr::pack()
   if (remaining_len) {
     mac_sch_subpdu_nr padding_subpdu(this);
     padding_subpdu.set_padding(remaining_len);
-    padding_subpdu.write_subpdu(buffer->msg + buffer->N_bytes);
-
-    // update length
-    buffer->N_bytes += padding_subpdu.get_total_length();
-    remaining_len -= padding_subpdu.get_total_length();
-    subpdus.push_back(padding_subpdu);
+    add_sudpdu(padding_subpdu);
   }
 }
 
@@ -511,10 +506,21 @@ int mac_sch_pdu_nr::init_tx(byte_buffer_t* buffer_, uint32_t pdu_len_, bool ulsc
     logger.error("Invalid buffer");
     return SRSRAN_ERROR;
   }
+  int ret = init_tx(span<uint8_t>(buffer_->msg + buffer_->N_bytes, pdu_len_), ulsch_);
   buffer = buffer_;
+  return ret;
+}
+
+int mac_sch_pdu_nr::init_tx(span<uint8_t> payload, bool ulsch_)
+{
+  if (payload.data() == nullptr || payload.size() > UINT32_MAX) {
+    return SRSRAN_ERROR;
+  }
+  buffer = nullptr;
+  tx_ptr = payload.data();
   subpdus.clear();
-  pdu_len       = pdu_len_;
-  remaining_len = pdu_len_;
+  pdu_len       = payload.size();
+  remaining_len = pdu_len;
   ulsch         = ulsch_;
   return SRSRAN_SUCCESS;
 }
@@ -522,6 +528,7 @@ int mac_sch_pdu_nr::init_tx(byte_buffer_t* buffer_, uint32_t pdu_len_, bool ulsc
 void mac_sch_pdu_nr::init_rx(bool ulsch_)
 {
   buffer = nullptr;
+  tx_ptr = nullptr;
   subpdus.clear();
   pdu_len       = 0;
   remaining_len = 0;
@@ -598,11 +605,12 @@ uint32_t mac_sch_pdu_nr::add_sudpdu(mac_sch_subpdu_nr& subpdu)
     return SRSRAN_ERROR;
   }
 
-  // Write subPDU straigt into provided buffer
-  subpdu.write_subpdu(buffer->msg + buffer->N_bytes);
-
-  // adopt buffer variables
-  buffer->N_bytes += subpdu_len;
+  // Write the subPDU directly into the supplied storage.
+  subpdu.write_subpdu(tx_ptr);
+  tx_ptr += subpdu_len;
+  if (buffer) {
+    buffer->N_bytes += subpdu_len;
+  }
   remaining_len -= subpdu_len;
   subpdus.push_back(subpdu);
 
