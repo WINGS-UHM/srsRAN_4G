@@ -912,6 +912,7 @@ static int data_sim_grant_test()
   mac_interface_phy_nr::tb_action_ul_t action   = {};
   mac.new_grant_ul(0, grant, &action);
   TESTASSERT(action.tb.enabled && action.tb.payload->N_bytes == grant.tbs);
+  TESTASSERT(action.tb.cacheable && action.tb.measure_time);
   TESTASSERT(!mac.sr_opportunity(4, 0, false, false));
   srsran::mac_sch_pdu_nr pdu(true);
   TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
@@ -928,11 +929,13 @@ static int data_sim_grant_test()
   grant.rv = 2;
   mac.new_grant_ul(0, grant, &action);
   TESTASSERT(action.tb.enabled && std::equal(first.begin(), first.end(), action.tb.data()));
+  TESTASSERT(action.tb.cacheable);
   TESTASSERT(rlc.get_buffer_state(4) == 24);
   grant.ndi = 1;
   grant.rv  = 0;
   mac.new_grant_ul(0, grant, &action);
   TESTASSERT(action.tb.enabled && rlc.get_buffer_state(4) == 0);
+  TESTASSERT(!action.tb.cacheable && action.tb.measure_time);
   pdu.init_rx(true);
   TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
   TESTASSERT(pdu.get_subpdu(0).get_lcid() == 4 && pdu.get_subpdu(0).get_sdu_length() == 24);
@@ -959,7 +962,7 @@ static int data_sim_grant_test()
   grant.ndi = 0;
   grant.rv  = 0;
   mac.new_grant_ul(0, grant, &action);
-  TESTASSERT(action.tb.enabled && action.tb.large_payload && !action.tb.tx_cache);
+  TESTASSERT(action.tb.enabled && action.tb.large_payload && !action.tb.cacheable && !action.tb.measure_time);
   pdu.init_rx(true);
   TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
   TESTASSERT(pdu.get_subpdu(0).get_sbsr().buffer_size == 0);

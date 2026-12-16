@@ -104,10 +104,10 @@ public:
     uint32_t                rv;
     srsran::byte_buffer_t*  payload;
     srsran_softbuffer_tx_t* softbuffer;
-    uint8_t*                  large_payload; ///< HARQ storage when TBS exceeds the byte buffer.
-    srsran_sch_nr_tx_cache_t* tx_cache;      ///< Optional cache for repeatable UL-SCH transport blocks.
-    bool                      measure_time;
-    uint8_t*                  data() const { return payload ? payload->msg : large_payload; }
+    uint8_t*                large_payload; ///< HARQ storage when TBS exceeds the byte buffer.
+    bool                    cacheable;     ///< The TB contains simulated padding and no RLC data.
+    bool                    measure_time;
+    uint8_t*                data() const { return payload ? payload->msg : large_payload; }
   } tb_ul_t;
 
   /// Struct provided by MAC with all necessary information for PHY
@@ -224,6 +224,7 @@ struct phy_args_nr_t {
   std::set<uint32_t>     fixed_sr              = {1};
   uint32_t               fix_wideband_cqi      = 15; ///< Set to a non-zero value for fixing the wide-band CQI report
   bool                   store_pdsch_ko        = false;
+  bool                   cache_ulsch           = false; ///< Allocate worker-local buffers for simulated uplink data.
   float                  trs_epre_ema_alpha    = 0.1f; ///< EPRE measurement exponential average alpha
   float                  trs_rsrp_ema_alpha    = 0.1f; ///< RSRP measurement exponential average alpha
   float                  trs_sinr_ema_alpha    = 0.1f; ///< SINR measurement exponential average alpha

@@ -36,11 +36,11 @@ typedef struct {
   float    avg_iter; ///< Average iterations
 } srsran_sch_tb_res_nr_t;
 
-/// Optional TX cache for a single HARQ process. The encoded blocks stay in the associated softbuffer.
+/// Optional TX cache for a single transport block. The encoded blocks stay in the associated softbuffer.
 /// Zero-initialize before use and invalidate the key when the buffer is reset or written by another encoder.
 typedef struct {
   const srsran_softbuffer_tx_t* softbuffer;
-  uint32_t                      tbs;
+  int                           tbs;
   srsran_basegraph_t            bg;
   bool                          hit;
   uint8_t                       data[SRSRAN_SLOT_MAX_NOF_BITS_NR / 8];

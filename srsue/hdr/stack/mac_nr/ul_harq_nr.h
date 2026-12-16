@@ -79,10 +79,9 @@ private:
     srsran_softbuffer_tx_t softbuffer;
 
     std::unique_ptr<byte_buffer_t> harq_buffer = nullptr;
-    std::vector<uint8_t>                      large_buffer;
-    std::unique_ptr<srsran_sch_nr_tx_cache_t> tx_cache;
-    mux_nr::pdu_info_t                        pdu_info;
-    bool                                      simulated = false;
+    std::vector<uint8_t>           large_buffer;
+    mux_nr::pdu_info_t             pdu_info;
+    bool                           simulated = false;
 
     bool has_tb() const { return harq_buffer != nullptr || !large_buffer.empty(); }
 

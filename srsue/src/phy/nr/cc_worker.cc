@@ -37,8 +37,16 @@ cc_worker::cc_worker(uint32_t cc_idx_, srslog::basic_logger& log, state& phy_sta
   }
 
   if (srsran_ue_ul_nr_init(&ue_ul, tx_buffer[0], &phy.args.ul) < SRSRAN_SUCCESS) {
-    ERROR("Error initiating UE DL NR");
+    ERROR("Error initiating UE UL NR");
     return;
+  }
+
+  if (phy.args.cache_ulsch) {
+    tx_cache = std::make_unique<ulsch_cache>();
+    if (!tx_cache->init()) {
+      logger.warning("Unable to allocate UL-SCH cache. Encoding every transport block.");
+      tx_cache.reset();
+    }
   }
 
   srsran_ssb_args_t ssb_args = {};
@@ -661,9 +669,11 @@ bool cc_worker::work_ul(bool& tx_enable)
     data.uci                    = uci_data.value;
 
     // Encode PUSCH transmission
-    using clock              = std::chrono::steady_clock;
-    auto start               = ul_action.tb.measure_time ? clock::now() : clock::time_point{};
-    ue_ul.pusch.sch.tx_cache = ul_action.tb.tx_cache;
+    using clock = std::chrono::steady_clock;
+    auto  start = ul_action.tb.measure_time ? clock::now() : clock::time_point{};
+    auto* cache =
+        ul_action.tb.cacheable && tx_cache ? tx_cache->select(pusch_cfg.grant.tb[0], data.payload[0]) : nullptr;
+    ue_ul.pusch.sch.tx_cache = cache;
     int result               = srsran_ue_ul_nr_encode_pusch(&ue_ul, &ul_slot_cfg, &pusch_cfg, &data);
     ue_ul.pusch.sch.tx_cache = nullptr;
     if (result < SRSRAN_SUCCESS) {
@@ -671,7 +681,6 @@ bool cc_worker::work_ul(bool& tx_enable)
       return false;
     }
     if (ul_action.tb.measure_time) {
-      auto* cache = ul_action.tb.tx_cache;
       phy.stack->pusch_encoded(ul_slot_cfg.idx,
                                std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count(),
                                cache != nullptr,

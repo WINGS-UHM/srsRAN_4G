@@ -127,7 +127,6 @@ bool ul_harq_entity_nr::ul_harq_process_nr::init(uint32_t pid_, ul_harq_entity_n
   harq_entity = entity_;
   if (harq_entity->data_sim) {
     large_buffer.reserve(SRSRAN_SLOT_MAX_NOF_BITS_NR / 8);
-    tx_cache = std::make_unique<srsran_sch_nr_tx_cache_t>();
   }
 
   is_initiated = true;
@@ -137,13 +136,10 @@ bool ul_harq_entity_nr::ul_harq_process_nr::init(uint32_t pid_, ul_harq_entity_n
 
 void ul_harq_entity_nr::ul_harq_process_nr::reset()
 {
-  nof_retx      = 0;
-  harq_buffer   = nullptr;
+  nof_retx    = 0;
+  harq_buffer = nullptr;
   large_buffer.clear();
-  simulated = false;
-  if (tx_cache) {
-    tx_cache->softbuffer = nullptr;
-  }
+  simulated     = false;
   current_grant = {};
   reset_ndi();
 }
@@ -191,9 +187,6 @@ void ul_harq_entity_nr::ul_harq_process_nr::new_grant_ul(const mac_interface_phy
 
     simulated = harq_entity->data_sim && harq_entity->data_sim->active() && !grant.is_rar_grant &&
                 grant.rnti == harq_entity->mac->get_crnti() && !harq_entity->mux->msg3_is_pending();
-    if (tx_cache && current_grant.rnti != grant.rnti) {
-      tx_cache->softbuffer = nullptr;
-    }
     large_buffer.clear();
     if (grant.is_rar_grant) {
       // generate new PDU (Msg3)
@@ -315,11 +308,11 @@ void ul_harq_entity_nr::ul_harq_process_nr::generate_tx(mac_interface_phy_nr::tb
     harq_entity->metrics.tx_brate += current_grant.tbs * 8;
   }
 
-  action->tb.rv         = current_grant.rv;
-  action->tb.enabled    = true;
-  action->tb.payload    = harq_buffer.get();
+  action->tb.rv            = current_grant.rv;
+  action->tb.enabled       = true;
+  action->tb.payload       = harq_buffer.get();
   action->tb.large_payload = large_buffer.empty() ? nullptr : large_buffer.data();
-  action->tb.softbuffer = &softbuffer;
+  action->tb.softbuffer    = &softbuffer;
 
   if (simulated) {
     harq_entity->data_sim->grant(current_grant.tti,
@@ -331,13 +324,10 @@ void ul_harq_entity_nr::ul_harq_process_nr::generate_tx(mac_interface_phy_nr::tb
                                  nof_retx > 1);
     action->tb.measure_time = true;
     if (pdu_info.rlc_bytes == 0 && pdu_info.padding_bytes > 0) {
-      // A cache miss overwrites every code block. Keep the softbuffer intact for a possible hit.
-      action->tb.tx_cache = tx_cache.get();
+      // The PHY can use a worker-local buffer for an identical simulated TB.
+      action->tb.cacheable = true;
       return;
     }
-  }
-  if (tx_cache) {
-    tx_cache->softbuffer = nullptr;
   }
   srsran_softbuffer_tx_reset(&softbuffer);
 }
