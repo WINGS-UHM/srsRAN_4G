@@ -983,10 +983,14 @@ int sync::radio_recv_fnc(srsran::rf_buffer_t& data, srsran_timestamp_t* rx_time)
     run_stack_tti();
   }
 
-  // Execute channel DL emulator
+  // The first idle read can precede sample rate selection. Advancing HST at zero rate
+  // would leave its phase invalid for the subsequent cell search.
   if (channel_emulator) {
-    channel_emulator->set_srate((uint32_t)srate.get_srate());
-    channel_emulator->run(data.to_cf_t(), data.to_cf_t(), data.get_nof_samples(), *rx_time);
+    const float channel_srate = srate.get_srate();
+    if (channel_srate > 0) {
+      channel_emulator->set_srate(static_cast<uint32_t>(channel_srate));
+      channel_emulator->run(data.to_cf_t(), data.to_cf_t(), data.get_nof_samples(), *rx_time);
+    }
   }
 
   // Save signal for Intra-frequency measurement
