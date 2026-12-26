@@ -63,6 +63,7 @@ typedef struct SRSRAN_API {
   /// Frequency domain smoothing filter
   float*   filter;
   uint32_t filter_len;
+  bool     enable_multipath; ///< Check per-REG coherence after a weak wideband measurement.
 } srsran_dmrs_pdcch_estimator_t;
 
 /**

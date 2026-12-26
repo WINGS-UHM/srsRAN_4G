@@ -59,4 +59,9 @@ SRSRAN_API int srsran_dmrs_pbch_estimate(const srsran_dmrs_pbch_cfg_t* cfg,
                                          const cf_t                    ssb_grid[SRSRAN_SSB_NOF_RE],
                                          cf_t                          ce[SRSRAN_SSB_NOF_RE]);
 
+/// Returns the normalized cross-symbol pilot correlation. Pass NULL for ce to skip interpolation.
+SRSRAN_API float srsran_dmrs_pbch_estimate_multipath(const srsran_dmrs_pbch_cfg_t* cfg,
+                                                     const cf_t                    ssb_grid[SRSRAN_SSB_NOF_RE],
+                                                     cf_t                          ce[SRSRAN_SSB_NOF_RE]);
+
 #endif // SRSRAN_DMRS_PBCH_H

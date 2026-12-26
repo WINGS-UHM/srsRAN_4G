@@ -175,7 +175,8 @@ int srsran_dmrs_pdcch_estimator_init(srsran_dmrs_pdcch_estimator_t* q,
   }
 
   // The carrier configuration is not used for initialization, so copy it always
-  q->carrier = *carrier;
+  q->carrier          = *carrier;
+  q->enable_multipath = false;
 
   // Detect change in CORESET, if none, return early
   if (memcmp(&q->coreset, coreset, sizeof(srsran_coreset_t)) == 0) {
@@ -477,6 +478,30 @@ int srsran_dmrs_pdcch_get_measure(const srsran_dmrs_pdcch_estimator_t* q,
         // Compute phase difference between symbols and convert to Hz
         cfo_avg_Hz += cargf(corr[l] * conjf(corr[l - 1])) / (2.0f * (float)M_PI * Ts);
       }
+    }
+  }
+
+  // Interleaved REGs can have different channel phases. If the wideband measurement
+  // loses most of the pilot power, check coherence within each REG before discarding it.
+  if (q->enable_multipath && rsrp < 0.5f * epre) {
+    float    energy     = 0;
+    uint32_t nof_pilots = 0;
+    for (uint32_t rb = 0; rb < q->coreset_bw; ++rb) {
+      if (!rb_mask[rb]) {
+        continue;
+      }
+      for (uint32_t l = 0; l < q->coreset.duration; ++l) {
+        const cf_t* pilots = &q->lse[l][rb * NOF_PILOTS_X_RB];
+        cf_t        sum    = pilots[0] + pilots[1] + pilots[2];
+        energy += SRSRAN_CSQABS(sum);
+      }
+      nof_pilots += NOF_PILOTS_X_RB;
+    }
+    // Exclude self-products to reject uncorrelated noise. Require at least 4:1
+    // coherent power to residual over the complete candidate.
+    float reg_rsrp = (energy / nof_pilots - epre) / (NOF_PILOTS_X_RB - 1);
+    if (reg_rsrp > 0.8f * epre) {
+      rsrp = reg_rsrp;
     }
   }
 

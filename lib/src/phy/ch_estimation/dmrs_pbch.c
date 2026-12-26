@@ -128,6 +128,60 @@ int dmrs_pbch_extract_lse(const srsran_dmrs_pbch_cfg_t* cfg,
   return SRSRAN_SUCCESS;
 }
 
+float srsran_dmrs_pbch_estimate_multipath(const srsran_dmrs_pbch_cfg_t* cfg,
+                                          const cf_t                    ssb_grid[SRSRAN_SSB_NOF_RE],
+                                          cf_t                          ce[SRSRAN_SSB_NOF_RE])
+{
+  cf_t lse[DMRS_PBCH_NOF_RE];
+  if (cfg == NULL || ssb_grid == NULL || dmrs_pbch_extract_lse(cfg, ssb_grid, lse) < SRSRAN_SUCCESS) {
+    return 0.0f;
+  }
+
+  // Symbols 1 and 3 carry the same pilot comb. Correlate each tone across symbols
+  // before adding over frequency so that different channel phases do not cancel.
+  const uint32_t n     = SRSRAN_SSB_BW_SUBC / 4;
+  const cf_t*    first = lse;
+  const cf_t*    last  = lse + DMRS_PBCH_NOF_RE - n;
+  cf_t           cross = srsran_vec_dot_prod_conj_ccc(first, last, n) / n;
+  float          power = (srsran_vec_avg_power_cf(first, n) + srsran_vec_avg_power_cf(last, n)) * 0.5f;
+  if (power <= 0.0f) {
+    return 0.0f;
+  }
+  float corr = cabsf(cross) / power;
+  if (!ce) {
+    return corr;
+  }
+
+  // Rotate to the centre symbol and remove the common phase slope before interpolation.
+  float phase    = 0.5f * cargf(cross);
+  cf_t  rotation = cexpf(I * phase);
+  cf_t  pilots[SRSRAN_SSB_BW_SUBC / 4];
+  for (uint32_t i = 0; i < n; ++i) {
+    pilots[i] = (first[i] * conjf(rotation) + last[i] * rotation) * 0.5f;
+  }
+  float slope = srsran_vec_estimate_frequency(pilots, n);
+  srsran_vec_apply_cfo(pilots, slope, pilots, n);
+
+  // Interpolate between pilots and hold the nearest estimate outside the comb.
+  uint32_t offset = cfg->N_id % 4;
+  cf_t     gain[SRSRAN_SSB_BW_SUBC];
+  for (uint32_t k = 0; k < SRSRAN_SSB_BW_SUBC; ++k) {
+    uint32_t pos = k > offset ? k - offset : 0;
+    uint32_t i   = pos / 4;
+    uint32_t j   = SRSRAN_MIN(i + 1, n - 1);
+    gain[k]      = pilots[i] + (pilots[j] - pilots[i]) * (0.25f * (pos % 4));
+  }
+
+  // Restore the measured slope relative to the first pilot and the inter-symbol phase.
+  for (uint32_t l = 0; l < SRSRAN_SSB_DURATION_NSYMB; ++l) {
+    cf_t* symbol = ce + l * SRSRAN_SSB_BW_SUBC;
+    float start  = (2.0f - l) * phase + 0.5f * (float)M_PI * slope * offset;
+    srsran_vec_gen_sine(cexpf(I * start), -slope / 4.0f, symbol, SRSRAN_SSB_BW_SUBC);
+    srsran_vec_prod_ccc(symbol, gain, symbol, SRSRAN_SSB_BW_SUBC);
+  }
+  return corr;
+}
+
 static int dmrs_pbch_meas_estimate(const srsran_dmrs_pbch_cfg_t* cfg,
                                    const cf_t                    ssb_grid[SRSRAN_SSB_NOF_RE],
                                    cf_t                          ce[SRSRAN_SSB_NOF_RE],

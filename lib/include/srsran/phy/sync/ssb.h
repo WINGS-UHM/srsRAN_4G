@@ -60,6 +60,7 @@ typedef struct SRSRAN_API {
   float                       beta_pbch;      ///< PBCH power allocation
   float                       beta_pbch_dmrs; ///< PBCH DMRS power allocation
   float                       scaling;        ///< IFFT scaling (used for modulation), set to 0 for default
+  bool                        enable_multipath; ///< Retry a failed PBCH check with per-tone channel estimates.
 } srsran_ssb_cfg_t;
 
 /**

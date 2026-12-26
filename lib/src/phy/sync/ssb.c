@@ -1146,6 +1146,23 @@ static int ssb_select_pbch(srsran_ssb_t*            q,
     }
   }
 
+  // Preserve the wideband selection when it passes the configured threshold. With
+  // multipath enabled, retry a failed search using coherence across symbols instead.
+  if (q->cfg.enable_multipath && best_meas.corr < q->args.pbch_dmrs_thr) {
+    for (uint32_t n_hf = 0; n_hf < (q->Lmax == 4 ? 2U : 1U); ++n_hf) {
+      for (uint32_t ssb_idx = 0; ssb_idx < SRSRAN_MIN(8, q->Lmax); ++ssb_idx) {
+        pbch_dmrs_cfg.n_hf    = n_hf;
+        pbch_dmrs_cfg.ssb_idx = ssb_idx;
+        float corr            = srsran_dmrs_pbch_estimate_multipath(&pbch_dmrs_cfg, ssb_grid, NULL);
+        if (corr > best_meas.corr) {
+          best_meas.corr = corr;
+          best_n_hf      = n_hf;
+          best_ssb_idx   = ssb_idx;
+        }
+      }
+    }
+  }
+
   // Save findings
   *found_n_hf         = best_n_hf;
   *found_ssb_idx_4lsb = best_ssb_idx;
@@ -1189,6 +1206,12 @@ static int ssb_decode_pbch(srsran_ssb_t*         q,
   if (srsran_pbch_nr_decode(&q->pbch, &pbch_cfg, ssb_grid, ce, msg) < SRSRAN_SUCCESS) {
     ERROR("Error decoding PBCH");
     return SRSRAN_ERROR;
+  }
+
+  // A successful wideband decode always wins, including while tracking a known cell.
+  if (q->cfg.enable_multipath && !msg->crc &&
+      srsran_dmrs_pbch_estimate_multipath(&pbch_dmrs_cfg, ssb_grid, ce) >= q->args.pbch_dmrs_thr) {
+    return srsran_pbch_nr_decode(&q->pbch, &pbch_cfg, ssb_grid, ce, msg);
   }
 
   return SRSRAN_SUCCESS;
