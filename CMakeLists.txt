@@ -50,7 +50,7 @@ configure_file(
 ########################################################################
 # Options
 ########################################################################
-option(ENABLE_SRSUE          "Build srsUE application"                  ON)
+option(ENABLE_SRSUE          "Build srsue and isacue applications"      ON)
 option(ENABLE_SRSENB         "Build srsENB application"                 ON)
 option(ENABLE_SRSEPC         "Build srsEPC application"                 ON)
 option(DISABLE_SIMD          "Disable SIMD instructions"                OFF)
@@ -662,10 +662,10 @@ add_subdirectory(lib)
 
 if(RF_FOUND)
   if(ENABLE_SRSUE)
-    message(STATUS "Building with srsUE")
+    message(STATUS "Building srsue and isacue")
     add_subdirectory(srsue)
   else(ENABLE_SRSUE)
-    message(STATUS "srsUE build disabled")
+    message(STATUS "srsue and isacue builds disabled")
   endif(ENABLE_SRSUE)
 
   if(ENABLE_SRSENB)
@@ -676,7 +676,7 @@ if(RF_FOUND)
     message(STATUS "srsENB/srsGNB build disabled")
   endif(ENABLE_SRSENB)
 else(RF_FOUND)
-  message(STATUS "srsUE and srsENB/srsGNB builds disabled due to missing RF driver")
+  message(STATUS "srsue, isacue and srsENB/srsGNB builds disabled due to missing RF driver")
 endif(RF_FOUND)
 
 if(ENABLE_SRSEPC)

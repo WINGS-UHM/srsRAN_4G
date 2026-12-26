@@ -14,7 +14,7 @@ if (RPATH)
   set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
 endif (RPATH)
 
-add_executable(srsue main.cc ue.cc metrics_stdout.cc metrics_csv.cc metrics_json.cc)
+add_library(srsue_app STATIC ue.cc metrics_stdout.cc metrics_csv.cc metrics_json.cc)
 
 set(SRSUE_SOURCES srsue_phy srsue_stack srsue_upper srsue_mac srsue_rrc srslog system)
 set(SRSRAN_SOURCES srsran_common srsran_mac srsran_phy srsran_radio srsran_gtpu srsran_rlc srsran_pdcp rrc_asn1 srslog support system)
@@ -22,14 +22,22 @@ set(SRSRAN_SOURCES srsran_common srsran_mac srsran_phy srsran_radio srsran_gtpu 
 set(SRSUE_SOURCES ${SRSUE_SOURCES} srsue_nr_stack srsue_rrc_nr srsue_mac_nr)
 set(SRSRAN_SOURCES ${SRSRAN_SOURCES} rrc_nr_asn1 ngap_nr_asn1)
 
-target_link_libraries(srsue   ${SRSUE_SOURCES}
-                              ${SRSRAN_SOURCES}
-                              ${CMAKE_THREAD_LIBS_INIT}
-                              ${Boost_LIBRARIES}
-                              ${ATOMIC_LIBS})
+target_link_libraries(srsue_app ${SRSUE_SOURCES}
+                                ${SRSRAN_SOURCES}
+                                ${CMAKE_THREAD_LIBS_INIT}
+                                ${Boost_LIBRARIES}
+                                ${ATOMIC_LIBS})
+
+# Only the isacue argument parser can enable simulated NR uplink traffic.
+add_executable(srsue main.cc)
+target_link_libraries(srsue srsue_app)
+
+add_executable(isacue main.cc)
+target_compile_definitions(isacue PRIVATE ISACUE)
+target_link_libraries(isacue srsue_app)
 
 if (RPATH)
-  set_target_properties(srsue PROPERTIES INSTALL_RPATH ".")
+  set_target_properties(srsue isacue PROPERTIES INSTALL_RPATH ".")
 endif (RPATH)
 
 ########################################################################
@@ -43,7 +51,7 @@ add_test(srsue_help srsue --help)
 endif(NOT SRSGUI_FOUND)
 
 function(add_invalid_data_sim_test name diagnostic)
-  add_test(ue_data_sim_${name} srsue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq ${ARGN})
+  add_test(ue_data_sim_${name} isacue ${CMAKE_SOURCE_DIR}/srsue/ue.conf.example --rf.device_name=zmq ${ARGN})
   set_tests_properties(ue_data_sim_${name} PROPERTIES PASS_REGULAR_EXPRESSION "${diagnostic}" TIMEOUT 10 LABELS "srsue;nr")
 endfunction()
 add_invalid_data_sim_test(negative "data_sim must be an integer" --rat.nr.data_sim=-1)
@@ -104,4 +112,4 @@ else(NOT ${BUILDUE_CMD} STREQUAL "")
   message(STATUS "No post-build-UE command defined")
 endif (NOT ${BUILDUE_CMD} STREQUAL "")
 
-install(TARGETS srsue DESTINATION ${RUNTIME_DIR} OPTIONAL)
+install(TARGETS srsue isacue DESTINATION ${RUNTIME_DIR} OPTIONAL)

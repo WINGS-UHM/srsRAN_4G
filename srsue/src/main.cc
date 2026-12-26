@@ -7,6 +7,7 @@
 #include "srsran/common/crash_handler.h"
 #include "srsran/common/metrics_hub.h"
 #include "srsran/common/multiqueue.h"
+#include "srsran/common/standard_streams.h"
 #include "srsran/common/tsan_options.h"
 #include "srsran/srslog/event_trace.h"
 #include "srsran/srslog/srslog.h"
@@ -128,9 +129,6 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
   bool        use_standard_lte_rates = false;
   uint32_t    nr_bandwidth_mhz       = 0;
   std::string scs_khz, ssb_scs_khz; // temporary value to store integer
-  std::string data_sim_mode;
-  int64_t     data_sim_percent = 0;
-  int64_t     data_sim_seed    = 42;
   std::string cfr_mode;
 
   // Command line only options
@@ -205,9 +203,6 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     ("rat.nr.nof_prb",      bpo::value<uint32_t>(&args->stack.rrc_nr.nof_prb)->default_value(52),                 "Actual NR carrier bandwidth in PRB")
     ("rat.nr.scs",          bpo::value<string>(&scs_khz)->default_value("15"),                                    "Initial common subcarrier spacing in kHz")
     ("rat.nr.ssb_scs",      bpo::value<string>(&ssb_scs_khz)->default_value("15"),                                "SSB subcarrier spacing in kHz")
-    ("rat.nr.data_sim",      bpo::value<int64_t>(&data_sim_percent)->default_value(0),                            "Target NR SA uplink resource use in percent (0 disables simulation)")
-    ("rat.nr.data_sim_mode", bpo::value<string>(&data_sim_mode)->default_value("exclusive"),                      "Uplink simulation mode (exclusive, adaptive or additive)")
-    ("rat.nr.data_sim_seed", bpo::value<int64_t>(&data_sim_seed)->default_value(42),                              "Seed for repeatable NR MAC padding")
 
     ("rrc.feature_group", bpo::value<uint32_t>(&args->stack.rrc.feature_group)->default_value(0xe6041000),                       "Hex value of the featureGroupIndicators field in the"
                                                                                                                                  "UECapabilityInformation message. Default 0xe6041000")
@@ -569,6 +564,22 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
 
     ;
 
+  bpo::options_description config_options;
+#ifdef ISACUE
+  bpo::options_description simulation("NR SA uplink simulation");
+  simulation.add_options()
+    ("rat.nr.data_sim",      bpo::value<int64_t>()->default_value(0),          "Target NR SA uplink resource use in percent (0 disables simulation)")
+    ("rat.nr.data_sim_mode", bpo::value<string>()->default_value("exclusive"), "Uplink simulation mode (exclusive, adaptive or additive)")
+    ("rat.nr.data_sim_seed", bpo::value<int64_t>()->default_value(42),         "Seed for repeatable NR MAC padding");
+  common.add(simulation);
+#else
+  // Accept shared isacue profiles without binding or advertising the simulation options in srsue.
+  for (const char* key : {"rat.nr.data_sim", "rat.nr.data_sim_mode", "rat.nr.data_sim_seed"}) {
+    config_options.add_options()(key, bpo::value<string>(), "");
+  }
+#endif
+  config_options.add(common);
+
   // Positional options - config file location
   bpo::options_description position("Positional options");
   position.add_options()
@@ -580,7 +591,7 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
 
   // these options are allowed on the command line
   bpo::options_description cmdline_options;
-  cmdline_options.add(common).add(position).add(general);
+  cmdline_options.add(config_options).add(position).add(general);
 
   // parse the command line and store result in vm
   bpo::variables_map vm;
@@ -622,7 +633,7 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
 
   // parse config file and handle errors gracefully
   try {
-    bpo::store(bpo::parse_config_file(conf, common), vm);
+    bpo::store(bpo::parse_config_file(conf, config_options), vm);
     bpo::notify(vm);
   } catch (const boost::program_options::error& e) {
     cerr << e.what() << endl;
@@ -726,12 +737,16 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
   const bool sa  = args->phy.nof_lte_carriers == 0 && args->phy.nof_nr_carriers > 0;
   const bool n78 = sa && nr.supported_bands_nr_str == "78";
   const bool n257 = sa && nr.supported_bands_nr_str == "257";
-  auto&      data_sim = args->stack.mac_nr.data_sim;
+
+#ifdef ISACUE
+  auto&         data_sim         = args->stack.mac_nr.data_sim;
+  const int64_t data_sim_percent = vm["rat.nr.data_sim"].as<int64_t>();
+  const int64_t data_sim_seed    = vm["rat.nr.data_sim_seed"].as<int64_t>();
   if (data_sim_percent < 0 || data_sim_percent > 100) {
     cout << "rat.nr.data_sim must be an integer from 0 to 100." << endl;
     return SRSRAN_ERROR;
   }
-  if (!data_sim.set_mode(data_sim_mode)) {
+  if (!data_sim.set_mode(vm["rat.nr.data_sim_mode"].as<string>())) {
     cout << "rat.nr.data_sim_mode must be exclusive, adaptive or additive." << endl;
     return SRSRAN_ERROR;
   }
@@ -745,6 +760,15 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     cout << "rat.nr.data_sim requires a single NR standalone carrier." << endl;
     return SRSRAN_ERROR;
   }
+#else
+  if (vm.count("rat.nr.data_sim") && vm["rat.nr.data_sim"].as<string>() != "0") {
+    const bool color = isatty(STDOUT_FILENO);
+    srsran::console("%s[INFO] [UE-DATA]%s Simulation parameters ignored. Use isacue to enable.\n",
+                    color ? "\033[32m" : "",
+                    color ? "\033[0m" : "");
+  }
+#endif
+
   for (const std::string key : {"rf.dl_freq_Hz", "rf.ul_freq_Hz"}) {
     if (!vm.count(key)) {
       continue;

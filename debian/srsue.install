@@ -1,2 +1,3 @@
 usr/bin/srsue
+usr/bin/isacue
 debian/srsue.service   lib/systemd/system/
