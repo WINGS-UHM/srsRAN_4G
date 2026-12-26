@@ -65,4 +65,6 @@ The [UE Doppler implementation](src/phy/nr/doppler.cc) integrates instantaneous 
 
 For uplink validation, compare CSI on the same subcarriers, allocation and DMRS symbol. Unwrap the slot counter across the 10.24 s frame-number rollover, then unwrap phase and use the actual elapsed slot times. For sinusoidal motion, fit a sinusoid to phase. Its amplitude in radians divided by `period_s` gives peak Doppler in Hz. An FFT of the complex CSI can also show harmonics.
 
+**Check timing advance before interpreting a phase step as motion.** A change of $d$ samples in arrival time adds a phase slope of $-2\pi d/N_{\rm FFT}$ radians per subcarrier. The Doppler emulator rotates all subcarriers together. Check the UE MAC log for `DL TA:` commands and compare several subcarriers around each step. For a quick measurement, use a section with stable timing advance. To keep the whole capture, compensate the measured delay changes before fitting the phase.
+
 The model applies one common phase to the entire waveform. Separate reflected paths, propagation delay, fading and AWGN are outside this NR mode. The receiver's normal frequency tracking remains active.
