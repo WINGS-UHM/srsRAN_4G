@@ -19,4 +19,4 @@ add_test(mac_nr_test mac_nr_test)
 
 add_executable(data_sim_nr_test data_sim_nr_test.cc)
 target_link_libraries(data_sim_nr_test srsue_mac_nr srsran_common srsran_phy ${ATOMIC_LIBS})
-add_test(data_sim_nr_test data_sim_nr_test)
+add_nr_test(data_sim_nr_test data_sim_nr_test)
