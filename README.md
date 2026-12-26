@@ -1,10 +1,15 @@
-# srsUE `data_sim` for 5G SA uplink sensing and scheduler tests
+# srsUE and `isacue` for 5G SA uplink sensing and scheduler tests
 
 > **Work in progress** · The load generator is off by default. The latest recovery changes still need over-the-air validation on a USRP B200.
 
-**The `data_sim` branch lets srsUE generate scheduled 5G NR uplink traffic without an iperf client.** Use it to collect uplink channel estimates for integrated sensing and communication (ISAC) or test how a gNB scheduler shares capacity between UEs.
+**The `data_sim` branch builds two UE executables that share one configuration format and the same LTE and 5G NR stack.** Both retain the [n78 (FR1)](srsue/n78-sa.md) and [n257 (FR2)](srsue/n257-sa.md) Standalone support from WINGS-UHM Lab's `master` branch.
 
-The `master` branch of WINGS-UHM Lab's srsRAN 4G fork already supports 5G Standalone on [n78 (FR1)](srsue/n78-sa.md) and [n257 (FR2)](srsue/n257-sa.md). With `data_sim`, you can set the load each UE offers to the scheduler.
+| Executable | When to use it | Behavior with a shared UE profile |
+| --- | --- | --- |
+| `srsue` | Normal IP traffic, including ping and iperf | Ignores `data_sim`, `data_sim_mode` and `data_sim_seed`. A nonzero target produces one startup notice. |
+| `isacue` | Integrated sensing and communication (ISAC) or scheduler tests | Applies the simulation settings on a single NR SA carrier. With `data_sim` omitted or set to 0, traffic flows normally. |
+
+If you previously used `srsue` to generate uplink load on this branch, **switch the command to `isacue` and keep your existing config**. The gNB can collect channel estimates from the scheduled uplink transmissions even when no application is sending traffic.
 
 [Choose a mode](#choose-an-uplink-mode) · [Encoder cache measurements](#n78-encoder-cache-measurements) · [Build](#install-on-ubuntu) · [Run over ZeroMQ](#zeromq-on-one-linux-host) · [Detailed guide](srsue/data-sim.md)
 
@@ -16,7 +21,7 @@ The `master` branch of WINGS-UHM Lab's srsRAN 4G fork already supports 5G Standa
 
 ## Choose an uplink mode
 
-Start with a working **single-carrier NR Standalone** configuration. For a sensing run with continuous demand, add these settings to the existing `[rat.nr]` section of the [UE config](srsue/ue.conf.example).
+For a sensing run with continuous demand, add these settings to the existing `[rat.nr]` section of a working **single-carrier NR Standalone** [UE config](srsue/ue.conf.example) and run it with `isacue`.
 
 ```ini
 [rat.nr]
@@ -37,7 +42,7 @@ For ping or iperf alongside sensing, choose `adaptive` or `additive`. Both gener
 
 ## n78 encoder cache measurements
 
-One srsUE ran in `exclusive` mode against an [OpenISAC-Edge gNB based on OCUDU](https://github.com/OpenISAC-Edge/OpenISAC-Edge) and [Open5GS](https://open5gs.org/) over ZeroMQ. The cell used **20 MHz, 30 kHz SCS, 51 PRBs and one layer**. The `DDSUUUUUUU` TDD pattern provided 1,400 full uplink slots per second.
+Before the executable split, the lab measured the `exclusive` mode now available in `isacue`. One UE connected to an [OpenISAC-Edge gNB based on OCUDU](https://github.com/OpenISAC-Edge/OpenISAC-Edge) and [Open5GS](https://open5gs.org/) over ZeroMQ. The cell used **20 MHz, 30 kHz SCS, 51 PRBs and one layer**. The `DDSUUUUUUU` TDD pattern provided 1,400 full uplink slots per second.
 
 | Target | Granted grid share | PUSCH slots/s | MAC padding (Mb/s) | Cache hit rate | Mean µs/encode | Encoder ms/s |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -72,10 +77,11 @@ cd srsRAN_4G
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_ZEROMQ=ON -DENABLE_WERROR=OFF
 cmake --build build --parallel "$(nproc)"
 ctest --test-dir build --parallel "$(nproc)" --output-on-failure
-./build/srsue/src/srsue --help | grep data_sim
+./build/srsue/src/srsue --version
+./build/srsue/src/isacue --help | grep data_sim
 ```
 
-For an optional system-wide installation, run `sudo cmake --install build` followed by `sudo ldconfig`. The [upstream installation guide](https://docs.srsran.com/projects/4g/en/latest/general/source/1_installation.html) covers other platforms and radio drivers.
+To install both executables system-wide, run `sudo cmake --install build` followed by `sudo ldconfig`. The [upstream installation guide](https://docs.srsran.com/projects/4g/en/latest/general/source/1_installation.html) covers other platforms and radio drivers.
 
 ## ZeroMQ on one Linux host
 
@@ -94,14 +100,20 @@ In the first terminal, start the n78 gNB and wait for it to connect to the AMF.
 gnb -c ../O-RAN/configs/gnb_n78_zmq.yml
 ```
 
-In a second terminal, run the local srsUE from the same repository root.
+In a second terminal, choose one UE command from the repository root. For normal IP traffic, start `srsue` with the n78 profile.
 
 ```sh
-sudo ./build/srsue/src/srsue ../O-RAN/configs/ue_n78_zmq.conf \
+sudo ./build/srsue/src/srsue ../O-RAN/configs/ue_n78_zmq.conf
+```
+
+For a sensing run with continuous uplink demand, use the same profile with `isacue`.
+
+```sh
+sudo ./build/srsue/src/isacue ../O-RAN/configs/ue_n78_zmq.conf \
   --rat.nr.data_sim=100 --rat.nr.data_sim_mode=exclusive --log.mac_level=info
 ```
 
-After `PDU Session Establishment successful`, the UE prints a one-time estimate for this cell.
+After `PDU Session Establishment successful`, `isacue` prints a one-time estimate for this cell.
 
 ```text
 [INFO] [UE-DATA] mode = exclusive, target = 100%, estimated = 51.65 Mbps
@@ -117,7 +129,7 @@ Check `granted`, `cache_hits`, `cache_misses` and `encode_us` in `/tmp/ue_n78_zm
 | [n78 TDD](srsue/n78-sa.md) | 20 MHz at 3.5 GHz | 30 kHz | [n78 profiles](https://github.com/WINGS-UHM/O-RAN/tree/main/configs/n78) |
 | [n257 TDD](srsue/n257-sa.md) | 50 MHz at 28 GHz | 120 kHz | [n257 profiles](https://github.com/WINGS-UHM/O-RAN/tree/main/configs/n257) |
 
-For n257 over ZeroMQ, substitute `gnb_n257_zmq.yml` and `ue_n257_zmq.conf` in the two commands above.
+For n257 over ZeroMQ, substitute `gnb_n257_zmq.yml` and `ue_n257_zmq.conf` in the gNB and UE commands above.
 
 ### USRP B200 and X310
 

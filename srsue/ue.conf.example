@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 #####################################################################
-#                   srsUE configuration file
+#                srsue and isacue configuration file
 #####################################################################
 
 #####################################################################
@@ -80,7 +80,8 @@ dl_earfcn = 3350
 # bands = 78
 # nof_carriers = 0
 
-# Optional NR SA uplink load, as a percentage of uplink PRB-symbols (0 disables it).
+# isacue only. srsue accepts this profile and ignores all three settings.
+# NR SA uplink load as a percentage of uplink PRB-symbols (0 disables it).
 # With data_sim > 0, exclusive drops uplink IP traffic on the selected bearer.
 # Use adaptive for a baseline or additive to request extra load alongside real traffic.
 # See srsue/data-sim.md for the mode details and counters.

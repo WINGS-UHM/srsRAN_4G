@@ -1,10 +1,10 @@
-# Scheduled uplink load in srsUE
+# Scheduled uplink load with `isacue`
 
 Use `data_sim` to keep PUSCH active for uplink sensing or to give a scheduler a repeatable background load. The gNB sees buffer status reports (BSRs), grants resources and decodes normal NR transport blocks. The simulated bytes are MAC padding. They produce uplink channel estimates without sending dummy IP packets to the core.
 
 ## Quick start
 
-Build srsUE from this branch. Start with a working single-carrier NR SA profile. Add the three settings below to the existing `[rat.nr]` section of the [UE configuration](ue.conf.example).
+[Build both UE executables](../README.md#build-test-and-install) from this branch. Start with a working single-carrier NR SA profile. Add the three settings below to the existing `[rat.nr]` section of the [UE configuration](ue.conf.example).
 
 ```ini
 [rat.nr]
@@ -13,13 +13,15 @@ data_sim_mode = adaptive
 data_sim_seed = 42
 ```
 
-Keep `rat.eutra.nof_carriers = 0` and `rat.nr.nof_carriers = 1`. You can also use command-line options with the [n78 ZeroMQ profile](https://github.com/WINGS-UHM/O-RAN/tree/main/configs).
+Keep `rat.eutra.nof_carriers = 0` and `rat.nr.nof_carriers = 1`. Run `isacue` to apply these settings. You can also pass them on the command line with the [n78 ZeroMQ profile](https://github.com/WINGS-UHM/O-RAN/tree/main/configs).
 
 ```sh
-sudo srsue ue_n78_zmq.conf --rat.nr.data_sim=25 --rat.nr.data_sim_mode=adaptive
+sudo isacue ue_n78_zmq.conf --rat.nr.data_sim=25 --rat.nr.data_sim_mode=adaptive
 ```
 
-The UE starts requesting load once it has registered, established a PDU session and configured the corresponding data radio bearer. It uses the first established session. It still needs a working core and UE gateway. You can leave iperf stopped in all three modes.
+`isacue` starts requesting load once it has registered, established a PDU session and configured the corresponding data radio bearer. It uses the first established session. It still needs a working core and UE gateway. You can leave iperf stopped in all three modes.
+
+For a baseline run, start `srsue` with the same file. It ignores all three simulation options in the file and on the command line, even for an exclusive profile. A nonzero target produces one notice. The UE forwards normal uplink traffic and leaves the encoder cache disabled.
 
 ## Choose a mode
 
@@ -83,7 +85,7 @@ The lab used ZeroMQ with OCUDU and Open5GS, virtual TUN endpoints, one carrier a
 
 **For 10 MHz n78**, leave the gNB's `cell_cfg.pucch` block unset. The tested OCUDU version selects narrow-band defaults automatically. Setting only `nof_cell_csi_res` to 1 prevents that selection and the gNB rejects the configuration before cell startup.
 
-Two srsUE processes also shared one 20 MHz n78 cell. The table shows mean granted PRB-symbol shares over three steady one-second intervals. Each UE had a separate subscriber identity and PDU session.
+Two UEs running the generator also shared one 20 MHz n78 cell. The table shows mean granted PRB-symbol shares over three steady one-second intervals. Each UE had a separate subscriber identity and PDU session.
 
 | Mode | UE 1 target | UE 2 target | UE 1 granted | UE 2 granted |
 | --- | ---: | ---: | ---: | ---: |
