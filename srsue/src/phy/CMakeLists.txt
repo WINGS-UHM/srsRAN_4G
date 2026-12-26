@@ -4,6 +4,8 @@
 add_subdirectory(test)
 
 file(GLOB_RECURSE SOURCES "*.cc")
+# Test programs have their own targets and main functions.
+list(FILTER SOURCES EXCLUDE REGEX "/phy/test/")
 add_library(srsue_phy STATIC ${SOURCES})
 
 if(ENABLE_GUI AND SRSGUI_FOUND)

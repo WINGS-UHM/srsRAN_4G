@@ -6,11 +6,11 @@
 
 namespace srsue {
 namespace nr {
-sync_sa::sync_sa(srslog::basic_logger& logger_, worker_pool& workers_, const doppler_channels& channels) :
+sync_sa::sync_sa(srslog::basic_logger& logger_, worker_pool& workers_, const channel_pair& channels) :
   srsran::thread("SYNC"),
   logger(logger_),
   workers(workers_),
-  ul_doppler(channels.ul),
+  ul_channel(channels.ul),
   searcher(logger_),
   slot_synchronizer(logger_, channels),
   ta(logger_)
@@ -442,8 +442,8 @@ void sync_sa::worker_end(const srsran::phy_common_interface::worker_context_t& w
   // Check if any worker had a transmission
   if (tx_enable) {
     // Use the final timed TX timestamp, including timing advance.
-    if (ul_doppler) {
-      ul_doppler->apply(tx_buffer.get(0), tx_buffer.get_nof_samples(), tx_time.get(0));
+    if (ul_channel) {
+      ul_channel->apply(tx_buffer.get(0), tx_buffer.get_nof_samples(), tx_time.get(0));
     }
     // Actual baseband transmission
     radio->tx(tx_buffer, tx_time);
@@ -456,6 +456,13 @@ void sync_sa::worker_end(const srsran::phy_common_interface::worker_context_t& w
         if (!radio->get_is_start_of_burst()) {
           srsran::rf_buffer_t zeros_multi;
           zeros_multi.set_nof_samples(tx_buffer.get_nof_samples());
+          // Like LTE, pass continuous TX filler through the noise generator and the
+          // fading delay line. Reuse the idle worker buffer without starting a burst.
+          if (ul_channel && ul_channel->affects_silence() && tx_buffer.get(0)) {
+            zeros_multi.set(0, tx_buffer.get(0));
+            srsran_vec_cf_zero(zeros_multi.get(0), zeros_multi.get_nof_samples());
+            ul_channel->apply(zeros_multi.get(0), zeros_multi.get_nof_samples(), tx_time.get(0));
+          }
           radio->tx(zeros_multi, tx_time);
         }
       }

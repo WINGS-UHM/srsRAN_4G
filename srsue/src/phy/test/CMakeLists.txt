@@ -85,6 +85,10 @@ add_executable(nr_doppler_test nr_doppler_test.cc)
 target_link_libraries(nr_doppler_test srsue_phy srsran_common srsran_phy)
 add_nr_test(nr_doppler_test nr_doppler_test)
 
+add_executable(nr_channel_test nr_channel_test.cc)
+target_link_libraries(nr_channel_test srsue_phy srsran_common srsran_phy)
+add_nr_test(nr_channel_test nr_channel_test)
+
 add_executable(nr_ulsch_cache_test nr_ulsch_cache_test.cc)
 target_link_libraries(nr_ulsch_cache_test srsran_common srsran_phy)
 add_nr_test(nr_ulsch_cache_test nr_ulsch_cache_test)

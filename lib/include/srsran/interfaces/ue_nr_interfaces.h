@@ -226,6 +226,7 @@ struct phy_args_nr_t {
   uint32_t               fix_wideband_cqi      = 15; ///< Set to a non-zero value for fixing the wide-band CQI report
   bool                   store_pdsch_ko        = false;
   bool                   cache_ulsch           = false; ///< Allocate worker-local buffers for simulated uplink data.
+  bool                   dl_multipath          = false; ///< Retry weak control channels during DL fading emulation.
   float                  trs_epre_ema_alpha    = 0.1f; ///< EPRE measurement exponential average alpha
   float                  trs_rsrp_ema_alpha    = 0.1f; ///< RSRP measurement exponential average alpha
   float                  trs_sinr_ema_alpha    = 0.1f; ///< SINR measurement exponential average alpha

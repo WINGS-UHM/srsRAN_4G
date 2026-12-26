@@ -6,7 +6,7 @@
 namespace srsue {
 namespace nr {
 
-slot_sync::slot_sync(srslog::basic_logger& logger_, const doppler_channels& channels_) :
+slot_sync::slot_sync(srslog::basic_logger& logger_, const channel_pair& channels_) :
   logger(logger_), channels(channels_)
 {
 }

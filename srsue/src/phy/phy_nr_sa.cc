@@ -50,7 +50,7 @@ bool phy_nr_sa::check_args(const phy_args_nr_t& args_)
   return true;
 }
 
-phy_nr_sa::phy_nr_sa(const char* logname, const nr::doppler_channels& channels) :
+phy_nr_sa::phy_nr_sa(const char* logname, const nr::channel_pair& channels) :
   logger(srslog::fetch_basic_logger(logname)),
   logger_phy_lib(srslog::fetch_basic_logger("PHY_LIB")),
   workers(logger, 4),
@@ -170,6 +170,7 @@ bool phy_nr_sa::start_cell_search(const cell_search_args_t& req)
     cfg.ssb_pattern            = req.ssb_pattern;
     cfg.duplex_mode            = req.duplex_mode;
     cfg.duration_ms            = req.duration_ms;
+    cfg.enable_multipath       = args.dl_multipath;
 
     // Request cell search to lower synchronization instance.
     nr::cell_search::ret_t ret = sync.cell_search_run(cfg);
@@ -205,7 +206,9 @@ bool phy_nr_sa::start_cell_select(const cell_select_args_t& req)
 
   cmd_worker_cell.add_cmd([this, req]() {
     // Request cell search to lower synchronization instance and push the result directly to the stack
-    stack->cell_select_completed(sync.cell_select_run(req));
+    auto cell                     = req;
+    cell.ssb_cfg.enable_multipath = args.dl_multipath;
+    stack->cell_select_completed(sync.cell_select_run(cell));
   });
 
   return true;

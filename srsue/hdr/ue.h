@@ -14,7 +14,7 @@
 #include <stdarg.h>
 #include <string>
 
-#include "phy/nr/doppler.h"
+#include "phy/nr/channel.h"
 #include "phy/ue_phy_base.h"
 #include "srsran/common/buffer_pool.h"
 #include "srsran/interfaces/ue_nr_interfaces.h"
@@ -64,7 +64,7 @@ typedef struct {
 typedef struct {
   srsran::rf_args_t    rf;
   nr_rf_tuning_t       nr_tuning;
-  nr::doppler_channels nr_doppler;
+  nr::channel_pair     nr_channels;
   trace_args_t         trace;
   log_args_t           log;
   gui_args_t           gui;

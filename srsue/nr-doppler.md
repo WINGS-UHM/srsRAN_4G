@@ -1,8 +1,8 @@
-# Doppler emulation for NR SA on ZeroMQ and UHD
+# NR channel emulation on ZeroMQ and UHD
 
-Both `srsue` and `isacue` can rotate the complex samples on a single NR standalone carrier with one antenna. The effect is disabled by default. Use the same Doppler settings with a working ZeroMQ or UHD radio configuration. No gNB changes are needed. LTE and NSA keep their existing channel emulator.
+Both `srsue` and `isacue` support [Doppler](#start-with-a-2-hz-oscillation), [AWGN and multipath fading](#noise-and-multipath) on one NR standalone carrier with one antenna. All effects are disabled by default. LTE and NSA keep their existing channel emulator.
 
-**On a USRP, uplink Doppler changes the transmitted waveform.** The simulated phase adds to the physical channel and oscillator drift. Downlink Doppler affects only the samples processed by this UE. The examples below were tested over ZeroMQ. Over-the-air validation is pending.
+**On a USRP, uplink effects change the transmitted waveform.** They apply to the completed IQ samples before timed transmission, including reference signals. In continuous TX mode, uplink noise and delayed paths also affect the zero samples sent between grants. The emulator never starts an extra burst. Downlink effects run after reception and before synchronization and decoding. The examples use ZeroMQ. Over-the-air validation is pending.
 
 ## Start with a 2 Hz oscillation
 
@@ -20,7 +20,7 @@ displacement_mm = 10
 start_on_pdu = true
 ```
 
-This moves the simulated path by 10 mm on either side of its centre, twice per second. The UE rotates the completed uplink waveform before the timed transmit call, including reference signals. To affect the downlink, use `[channel.dl]` and `[channel.dl.hst]`. Rotation then runs immediately after each receive call, before synchronization and decoding. Each direction has its own settings and both switches must be on.
+This moves the simulated path by 10 mm on either side of its centre, twice per second. To affect the downlink, use `[channel.dl]` and `[channel.dl.hst]`. Each direction has its own settings and both switches must be on.
 
 For sustained PUSCH observations without an IP traffic source, run [`isacue` with exclusive uplink load](data-sim.md#quick-start). With `srsue`, generate traffic as usual. Doppler applies to scheduled transmissions and does not request grants.
 
@@ -102,7 +102,44 @@ time_s,fd_hz
 
 The final frequency is held until shutdown. Ending at zero leaves a constant final phase. Use `init_time_s` to offset the profile clock.
 
-By default, both directions measure elapsed radio time from the first received sample, even when a USRP clock starts at a large nonzero timestamp. The wait for the first uplink grant counts towards that time. With `start_on_pdu = true`, each enabled direction starts its own clock on its first block after the first successful PDU session. Earlier samples pass through unchanged.
+By default, both directions measure elapsed radio time from the first received sample, even when a USRP clock starts at a large nonzero timestamp. The wait for the first uplink grant counts towards that time. With `start_on_pdu = true`, each enabled direction starts its Doppler clock on its first block after the first successful PDU session.
+
+## Noise and multipath
+
+Enable the direction and the desired models in the UE profile. The following uplink example combines a fixed noise floor with a static multipath channel. Change `ul` to `dl` for receive-side emulation. Set the direction switch only once if combining models.
+
+```ini
+[channel.ul]
+enable = true
+
+[channel.ul.awgn]
+enable = true
+signal_power = -12
+snr = 35
+
+[channel.ul.fading]
+enable = true
+model = epa0
+```
+
+The [NR channel](src/phy/nr/channel.cc) applies Doppler rotation, adds complex white Gaussian noise, then filters the result through the multipath channel. Each stage is optional. Noise and fading start during initial access, even with `hst.start_on_pdu = true`. UL and DL use independent, repeatable random streams.
+
+**AWGN** uses a fixed reference. The total complex noise power before fading is `signal_power - snr` in dBFS, or −47 dBFS here. Set `signal_power` to the mean active IQ power at the emulator input for the intended SNR. The UE does not rescale the noise for each grant. The inherited defaults are 30 dBFS on UL, 0 dBFS on DL and 30 dB SNR in both directions. Set both values explicitly when switching radio backends.
+
+**Fading** uses the [EPA, EVA and ETU delay and power tables](../lib/src/phy/channel/fading.c) from TS 36.104. The mean path powers sum to one. The number after the profile name sets the maximum scatterer Doppler in Hz.
+
+| Model | Paths | Maximum excess delay | Maximum Doppler |
+| --- | ---: | ---: | ---: |
+| `epa0` | 7 | 410 ns | 0 Hz (static) |
+| `epa5` | 7 | 410 ns | 5 Hz |
+| `eva70` | 9 | 2.51 µs | 70 Hz |
+| `etu300` | 9 | 5 µs | 300 Hz |
+
+Each tap sums 16 scattered waves. The fractional-delay filter adds a common 16-sample delay per enabled direction. Fading advances through TDD gaps on the radio clock. Use `none` to bypass it. To isolate 2 Hz or 5 Hz motion in CSI, use sinusoidal motion alone.
+
+Only active **downlink fading** enables two additional receiver checks. After a failed wideband [PBCH](../lib/src/phy/sync/ssb.c) check, the UE can retry using per-tone pilot estimates. For a weak [PDCCH](../lib/src/phy/ch_estimation/dmrs_pdcch.c) candidate, it also checks pilot coherence within each resource element group. Both checks use received DM-RS and work the same way on ZeroMQ and UHD.
+
+Long delay spreads can exceed the cyclic prefix, especially at 120 kHz SCS. Deep fades can cause retransmissions or prevent access. For a conservative ZeroMQ baseline with `epa0` and the noise settings above, the n3, n78 and n257 session tests capped both `cell_cfg.pdsch.max_ue_mcs` and `cell_cfg.pusch.max_ue_mcs` at 9 on the gNB.
 
 ## Check the result
 
@@ -112,4 +149,4 @@ For uplink validation, compare CSI on the same subcarriers, allocation and DMRS 
 
 **Check timing advance before interpreting a phase step as motion.** A change of $d$ samples in arrival time adds a phase slope of $-2\pi d/N_{\rm FFT}$ radians per subcarrier. The Doppler emulator rotates all subcarriers together. Check the UE MAC log for `DL TA:` commands and compare several subcarriers around each step. For a quick measurement, use a section with stable timing advance. To keep the whole capture, compensate the measured delay changes before fitting the phase.
 
-The model applies one common phase to the entire waveform. Separate reflected paths, propagation delay, fading and AWGN are outside this NR mode. The receiver's normal frequency tracking remains active.
+The Doppler rotation applies one common phase to the waveform. The receiver's normal frequency tracking remains active.

@@ -60,11 +60,6 @@ private:
   std::shared_ptr<const std::atomic<bool> > session_ready;
 };
 
-struct doppler_channels {
-  std::shared_ptr<doppler> dl;
-  std::shared_ptr<doppler> ul;
-};
-
 } // namespace nr
 } // namespace srsue
 

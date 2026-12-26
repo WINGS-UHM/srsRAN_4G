@@ -98,9 +98,13 @@ bool cc_worker::update_cfg(const srsran::phy_cfg_nr_t& new_config)
     logger.error("Error setting NR PDCCH configuration");
     return false;
   }
+  for (auto& estimator : ue_dl.dmrs_pdcch) {
+    estimator.enable_multipath = phy.args.dl_multipath;
+  }
 
   srsran_ssb_cfg_t ssb_cfg = cfg.get_ssb_cfg();
   ssb_cfg.srate_hz         = srsran_carrier_nr_fft_size(&cfg.carrier) * SRSRAN_SUBC_SPACING_NR(cfg.carrier.scs);
+  ssb_cfg.enable_multipath = phy.args.dl_multipath;
   if (srsran_ssb_set_cfg(&ssb, &ssb_cfg) < SRSRAN_SUCCESS) {
     logger.error("Error setting SSB configuration");
     return false;

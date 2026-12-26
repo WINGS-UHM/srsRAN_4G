@@ -125,11 +125,13 @@ static bool validate_tdd_sa(const all_args_t& args, uint16_t band)
   return true;
 }
 
-static bool configure_doppler(all_args_t& args, const bpo::variables_map& vm, bool uplink)
+static bool configure_channel(all_args_t& args, const bpo::variables_map& vm, bool uplink)
 {
   auto&             channel = uplink ? args.phy.ul_channel_args : args.phy.dl_channel_args;
-  const std::string key     = uplink ? "channel.ul.hst." : "channel.dl.hst.";
+  const std::string prefix  = uplink ? "channel.ul." : "channel.dl.";
+  const std::string key     = prefix + "hst.";
   const bool        sa      = args.phy.nof_lte_carriers == 0 && args.phy.nof_nr_carriers > 0;
+  const bool        fading  = channel.fading_enable && channel.fading_model != "none";
 
   nr::doppler::args_t cfg;
   cfg.model       = vm[key + "model"].as<string>();
@@ -138,28 +140,32 @@ static bool configure_doppler(all_args_t& args, const bpo::variables_map& vm, bo
   cfg.init_time_s = vm[key + "init_time_s"].as<double>();
   cfg.csv_file    = vm[key + "csv_file"].as<string>();
 
+  const bool deferred = channel.hst_enable && vm[key + "start_on_pdu"].as<bool>();
   // Preserve the existing LTE and NSA channel emulator and its configuration.
   if (!sa) {
     channel.hst_fd_hz       = cfg.fd_hz;
     channel.hst_period_s    = cfg.period_s;
     channel.hst_init_time_s = cfg.init_time_s;
-  }
-  if (!channel.enable || !channel.hst_enable) {
+    if (channel.enable && channel.hst_enable &&
+        (cfg.model != "hst" || deferred || !cfg.csv_file.empty() || vm.count(key + "displacement_mm"))) {
+      cout << key << "model requires one NR standalone carrier and one antenna." << endl;
+      return false;
+    }
     return true;
   }
-  const bool deferred = vm[key + "start_on_pdu"].as<bool>();
-  if (!sa && cfg.model == "hst" && !deferred && cfg.csv_file.empty() && !vm.count(key + "displacement_mm")) {
+
+  if (!channel.enable || !(channel.hst_enable || channel.awgn_enable || fading)) {
     return true;
   }
-  if (!sa || args.phy.nof_nr_carriers != 1 || args.rf.nof_antennas != 1) {
-    cout << key << "model requires one NR standalone carrier and one antenna." << endl;
+  if (args.phy.nof_nr_carriers != 1 || args.rf.nof_antennas != 1) {
+    cout << prefix << "enable requires one NR standalone carrier and one antenna." << endl;
     return false;
   }
-  if (cfg.model == "csv" && !vm[key + "fd_hz"].defaulted()) {
+  if (channel.hst_enable && cfg.model == "csv" && !vm[key + "fd_hz"].defaulted()) {
     cout << key << "model = csv takes its frequencies from csv_file. Omit fd_hz." << endl;
     return false;
   }
-  if (vm.count(key + "displacement_mm")) {
+  if (channel.hst_enable && vm.count(key + "displacement_mm")) {
     const double amplitude_mm = vm[key + "displacement_mm"].as<double>();
     if (cfg.model != "sinusoidal" || !std::isfinite(amplitude_mm) || amplitude_mm < 0 ||
         !vm[key + "fd_hz"].defaulted()) {
@@ -184,12 +190,30 @@ static bool configure_doppler(all_args_t& args, const bpo::variables_map& vm, bo
     cfg.session_ready = ready;
   }
 
-  auto& profile = uplink ? args.nr_doppler.ul : args.nr_doppler.dl;
-  profile       = std::make_shared<nr::doppler>();
+  auto& profile = uplink ? args.nr_channels.ul : args.nr_channels.dl;
+  profile       = std::make_shared<nr::channel>();
   std::string error;
-  if (!profile->init(cfg, args.rf.srate_hz, error)) {
-    cout << key << error << endl;
+  if (!profile->init(channel, cfg, args.rf.srate_hz, uplink, error)) {
+    cout << prefix << error << endl;
     return false;
+  }
+
+  const bool color = isatty(STDOUT_FILENO);
+  if (channel.awgn_enable || fading) {
+    std::ostringstream effects;
+    effects << (uplink ? "UL" : "DL");
+    if (channel.awgn_enable) {
+      effects << " AWGN, reference = " << channel.awgn_signal_power_dBfs << " dBFS, SNR = " << channel.awgn_snr_dB
+              << " dB";
+    }
+    if (fading) {
+      effects << (channel.awgn_enable ? ", " : " ") << "fading = " << channel.fading_model;
+    }
+    srsran::console(
+        "%s[INFO] [UE-CHANNEL]%s %s\n", color ? "\033[32m" : "", color ? "\033[0m" : "", effects.str().c_str());
+  }
+  if (!channel.hst_enable) {
+    return true;
   }
 
   std::ostringstream description;
@@ -202,7 +226,6 @@ static bool configure_doppler(all_args_t& args, const bpo::variables_map& vm, bo
       description << ", period = " << cfg.period_s << " s";
     }
   }
-  const bool color = isatty(STDOUT_FILENO);
   srsran::console("%s[INFO] [UE-DOPPLER]%s %s, start = %s\n",
                   color ? "\033[32m" : "",
                   color ? "\033[0m" : "",
@@ -389,7 +412,7 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     /* Uplink Channel emulator section */
     ("channel.ul.enable",            bpo::value<bool>(&args->phy.ul_channel_args.enable)->default_value(false),                  "Enable/Disable internal Uplink channel emulator")
     ("channel.ul.awgn.enable",       bpo::value<bool>(&args->phy.ul_channel_args.awgn_enable)->default_value(false),             "Enable/Disable AWGN simulator")
-    ("channel.ul.awgn.snr",          bpo::value<float>(&args->phy.ul_channel_args.awgn_snr_dB)->default_value(30.0f),            "Noise level in decibels full scale (dBfs)")
+    ("channel.ul.awgn.snr",          bpo::value<float>(&args->phy.ul_channel_args.awgn_snr_dB)->default_value(30.0f),            "SNR in dB")
     ("channel.ul.awgn.signal_power", bpo::value<float>(&args->phy.ul_channel_args.awgn_signal_power_dBfs)->default_value(30.0f), "Transmitted signal power in decibels full scale (dBfs)")
     ("channel.ul.fading.enable",     bpo::value<bool>(&args->phy.ul_channel_args.fading_enable)->default_value(false),           "Enable/Disable Fading model")
     ("channel.ul.fading.model",      bpo::value<std::string>(&args->phy.ul_channel_args.fading_model)->default_value("none"),    "Fading model + maximum doppler (E.g. none, epa5, eva70, etu300, etc)")
@@ -929,7 +952,7 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
   if ((n78 || n257) && !validate_tdd_sa(*args, n257 ? 257 : 78)) {
     return SRSRAN_ERROR;
   }
-  if (!configure_doppler(*args, vm, false) || !configure_doppler(*args, vm, true)) {
+  if (!configure_channel(*args, vm, false) || !configure_channel(*args, vm, true)) {
     return SRSRAN_ERROR;
   }
 

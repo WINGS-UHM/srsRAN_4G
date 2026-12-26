@@ -262,18 +262,20 @@ enable = false
 #####################################################################
 # Channel emulator options:
 # enable:            Enable/Disable internal Downlink/Uplink channel emulator
-# NR SA supports Doppler on one carrier and one antenna with ZeroMQ or UHD.
-# Enable both the direction and its hst section. With UHD, uplink Doppler
-# changes the transmitted waveform. The other channel models are LTE options.
+# NR SA supports Doppler, AWGN and fading on one carrier and one antenna
+# with ZeroMQ or UHD. Enable the direction and each desired effect.
+# Uplink effects change the transmitted waveform. Delay and RLF are LTE options.
 #
 # -- AWGN Generator
 # awgn.enable:       Enable/disable AWGN generator
 # awgn.snr:          SNR in dB
-# awgn.signal_power: Received signal power in decibels full scale (dBfs)
+# awgn.signal_power: Reference signal power in dBFS. Noise power = signal_power - snr.
+#                    Set explicitly for each direction, e.g. -12 with snr = 35.
 #
 # -- Fading emulator
 # fading.enable:     Enable/disable fading simulator
-# fading.model:      Fading model + maximum doppler (E.g. none, epa5, eva70, etu300, etc)
+# fading.model:      none or profile + maximum Doppler in Hz (epa5, eva70, etu300).
+#                    Use epa0 for a static multipath channel.
 #
 # -- Delay Emulator     delay(t) = delay_min + (delay_max - delay_min) * (1 + sin(2pi*t/period)) / 2
 #                       Maximum speed [m/s]: (delay_max - delay_min) * pi * 300 / period
@@ -296,8 +298,8 @@ enable = false
 # hst.init_time_s:     Initial time in seconds
 # hst.displacement_mm: One-way sinusoidal displacement amplitude instead of fd_hz
 # hst.csv_file:        CSV of time_s,fd_hz starting at zero. Omit fd_hz for csv.
-# hst.start_on_pdu:    Start at the first block after NR PDU session establishment
-# See srsue/nr-doppler.md for examples and the Doppler sign convention.
+# hst.start_on_pdu:    Defer only Doppler until the first NR PDU session.
+# See srsue/nr-doppler.md for channel examples and the Doppler sign convention.
 #####################################################################
 [channel.dl]
 #enable        = false
