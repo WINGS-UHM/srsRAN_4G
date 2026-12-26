@@ -6,8 +6,8 @@
 namespace srsue {
 namespace nr {
 
-slot_sync::slot_sync(srslog::basic_logger& logger_, std::shared_ptr<doppler> dl_doppler_) :
-  logger(logger_), dl_doppler(std::move(dl_doppler_))
+slot_sync::slot_sync(srslog::basic_logger& logger_, const doppler_channels& channels_) :
+  logger(logger_), channels(channels_)
 {
 }
 
@@ -94,8 +94,18 @@ int slot_sync::recv_callback(srsran::rf_buffer_t& data, srsran_timestamp_t* rx_t
   }
   *rx_time = rf_timestamp.get(0);
 
-  if (dl_doppler) {
-    dl_doppler->apply(data.get(0), data.get_nof_samples(), *rx_time);
+  // A radio may already be running when the UE starts. Both directions use the same
+  // first sample so a trace also advances during the wait for the first UL grant.
+  if (forced_rx_time_init) {
+    if (channels.ul) {
+      channels.ul->set_time_origin(*rx_time);
+    }
+    if (channels.dl) {
+      channels.dl->set_time_origin(*rx_time);
+    }
+  }
+  if (channels.dl) {
+    channels.dl->apply(data.get(0), data.get_nof_samples(), *rx_time);
   }
 
   // Save RF timestamp for the stack

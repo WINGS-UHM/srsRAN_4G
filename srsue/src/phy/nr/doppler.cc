@@ -18,6 +18,7 @@ bool doppler::init(const args_t& args, double srate_hz_, std::string& error)
   fd_hz         = args.fd_hz;
   period_s      = args.period_s;
   init_time_s   = args.init_time_s;
+  time_origin   = {};
   session_ready = args.session_ready;
   points.clear();
 
@@ -130,7 +131,7 @@ bool doppler::load_csv(const std::string& filename, double& max_slope, std::stri
   return true;
 }
 
-// Integral of instantaneous Doppler in cycles. Absolute radio time keeps the phase coherent across
+// Integral of instantaneous Doppler in cycles. Elapsed radio time keeps the phase coherent across
 // TDD gaps, unequal cyclic prefixes, split FR2 reads and worker changes.
 double doppler::cycles(double time_s) const
 {
@@ -174,16 +175,18 @@ void doppler::apply(cf_t* samples, uint32_t count, const srsran_timestamp_t& tim
 
   // The RX thread and the ordered TX workers each own an independent profile. Start a deferred
   // trace on its first block after session establishment, without consuming it during access.
-  const double now = srsran_timestamp_real(&timestamp);
   if (session_ready) {
     if (!session_ready->load(std::memory_order_relaxed)) {
       return;
     }
-    init_time_s -= now;
+    time_origin = timestamp;
     session_ready.reset();
   }
 
-  const double start = now + init_time_s;
+  // Subtract whole seconds first to retain sample precision on GPS-disciplined radios.
+  const double elapsed =
+      static_cast<double>(timestamp.full_secs - time_origin.full_secs) + (timestamp.frac_secs - time_origin.frac_secs);
+  const double start = elapsed + init_time_s;
   double       phase = cycles(start);
   for (uint32_t offset = 0; offset < count;) {
     uint32_t n   = std::min(block_size, count - offset);

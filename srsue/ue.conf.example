@@ -262,8 +262,9 @@ enable = false
 #####################################################################
 # Channel emulator options:
 # enable:            Enable/Disable internal Downlink/Uplink channel emulator
-# NR SA supports Doppler on one ZeroMQ carrier and one antenna. Enable both
-# the direction and its hst section. The other channel models are LTE options.
+# NR SA supports Doppler on one carrier and one antenna with ZeroMQ or UHD.
+# Enable both the direction and its hst section. With UHD, uplink Doppler
+# changes the transmitted waveform. The other channel models are LTE options.
 #
 # -- AWGN Generator
 # awgn.enable:       Enable/disable AWGN generator

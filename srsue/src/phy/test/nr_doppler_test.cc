@@ -56,6 +56,16 @@ int main()
   channel.apply(&sample, 1, {0, 0.0});
   TESTASSERT(std::abs(__real__ sample) < 1e-6 && std::abs(__imag__ sample + 1) < 1e-6);
 
+  // A GPS time origin must preserve a one-sample offset across the whole-second boundary.
+  constexpr time_t epoch = 1700000000;
+  args.fd_hz             = 40000;
+  args.init_time_s       = 0;
+  TESTASSERT(channel.init(args, 491.52e6, error));
+  channel.set_time_origin({epoch, 0.875});
+  sample = 1.0f;
+  channel.apply(&sample, 1, {epoch + 1, 0.125 + 1.0 / 491.52e6});
+  TESTASSERT(std::abs(__imag__ sample - std::sin(2 * M_PI * args.fd_hz / 491.52e6)) < 1e-6);
+
   // Opposite train passes have conjugate phases and the full trip has zero net shift.
   args.model       = "hst";
   args.init_time_s = 0;
@@ -88,7 +98,9 @@ int main()
   bool loaded   = written == static_cast<ssize_t>(sizeof(trace) - 1) && channel.init(args, 23.04e6, error);
   unlink(path);
   TESTASSERT(loaded);
-  for (srsran_timestamp_t t : {srsran_timestamp_t{0, 0.5}, srsran_timestamp_t{1, 0.125}}) {
+  // The radio clock may be well beyond the last CSV knot when the receiver starts.
+  channel.set_time_origin({epoch, 0.75});
+  for (srsran_timestamp_t t : {srsran_timestamp_t{epoch + 1, 0.25}, srsran_timestamp_t{epoch + 1, 0.875}}) {
     sample = 1.0f;
     channel.apply(&sample, 1, t);
     TESTASSERT(std::abs(__real__ sample) < 1e-6 && std::abs(__imag__ sample - 1) < 1e-6);

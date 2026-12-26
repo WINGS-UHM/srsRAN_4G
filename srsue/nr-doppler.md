@@ -1,6 +1,8 @@
-# Doppler emulation for NR SA over ZeroMQ
+# Doppler emulation for NR SA on ZeroMQ and UHD
 
-Both `srsue` and `isacue` can rotate the complex samples on a single NR standalone carrier with one antenna. Set `device_name = zmq` under `[rf]`. No gNB changes are needed. The effect is disabled by default. LTE and NSA keep their existing channel emulator.
+Both `srsue` and `isacue` can rotate the complex samples on a single NR standalone carrier with one antenna. The effect is disabled by default. Use the same Doppler settings with a working ZeroMQ or UHD radio configuration. No gNB changes are needed. LTE and NSA keep their existing channel emulator.
+
+**On a USRP, uplink Doppler changes the transmitted waveform.** The simulated phase adds to the physical channel and oscillator drift. Downlink Doppler affects only the samples processed by this UE. The examples below were tested over ZeroMQ. Over-the-air validation is pending.
 
 ## Start with a 2 Hz oscillation
 
@@ -27,6 +29,47 @@ Each enabled direction prints its settings once at startup. For example, the n78
 ```text
 [INFO] [UE-DOPPLER] UL sinusoidal, fd = 1.48805 Hz, period = 0.5 s, start = first PDU session
 ```
+
+### Optional downlink shift
+
+Add these sections to the same UE profile to apply a fixed −3.75 Hz shift on receive. The uplink motion keeps its own period and start time. For a downlink-only run, disable `[channel.ul]`.
+
+```ini
+[channel.dl]
+enable = true
+
+[channel.dl.hst]
+enable = true
+model = constant
+fd_hz = -3.75
+start_on_pdu = false
+```
+
+This shift starts during cell search. Set `start_on_pdu = true` to leave initial access unaffected. The UE's frequency tracking can correct a constant downlink shift during reception.
+
+## Compare 2 Hz and 5 Hz motion
+
+Follow the [n78 ZeroMQ setup](../README.md#zeromq-on-one-linux-host) through gNB startup. From the repository root, run the following UE command for a 2 Hz recording. Exclusive mode supplies MAC padding and discards ordinary uplink IP traffic.
+
+```sh
+sudo ./build/srsue/src/isacue ../O-RAN/configs/ue_n78_zmq.conf \
+  --rat.nr.data_sim=100 --rat.nr.data_sim_mode=exclusive \
+  --channel.ul.enable=true --channel.ul.hst.enable=true \
+  --channel.ul.hst.model=sinusoidal --channel.ul.hst.start_on_pdu=true \
+  --channel.ul.hst.displacement_mm=10 --channel.ul.hst.period_s=0.5
+```
+
+For a stationary reference, repeat with `displacement_mm=0`. For 5 Hz, keep `displacement_mm=10` and change `period_s` to `0.2`. To try [UHD](../README.md#usrp-b200-and-x310), start with a working USRP link and add the same channel options to the UE command. Keep the radio settings for your hardware.
+
+Record at least four seconds of steady uplink CSI per run. In OpenISAC-CSI, choose **Grid SC**, a **4 s** window, **Remove DC** and the **0.1–6 Hz** view. These measurements used **Fill missing UL** with a 2.5 ms interpolation limit. Pick a subcarrier inside the scheduled allocation. The examples use zero-based grid indices.
+
+| ZeroMQ cell | Grid SC | Peak displacement | Measured bin at 2 Hz | Measured bin at 5 Hz |
+| --- | ---: | ---: | ---: | ---: |
+| n3, 20 MHz | 36 | 10 mm | 1.9531 Hz | 4.8828 Hz |
+| n78, 20 MHz | 300 | 10 mm | 1.9531 Hz | 4.8828 Hz |
+| n257, 50 MHz | 186 | 2 mm | 1.9531 Hz | 4.8828 Hz |
+
+The FFT bins in these recordings are 0.24414 Hz apart. On n257, a 10 mm displacement produces a much larger phase swing. Over 0.1–40 Hz, the strongest peaks in those runs were fourth harmonics at 8.0566 Hz and 20.0195 Hz. Use 2 mm on n257 to make the fundamental easier to identify.
 
 ## Choose the motion
 
@@ -57,7 +100,9 @@ time_s,fd_hz
 0.5,0
 ```
 
-The final frequency is held until shutdown. Ending at zero leaves a constant final phase. Use `init_time_s` to offset the profile clock. By default, time follows the ZeroMQ sample timestamps from startup. With `start_on_pdu = true`, each direction sets its origin on its first block after the first successful PDU session. Earlier samples pass through unchanged.
+The final frequency is held until shutdown. Ending at zero leaves a constant final phase. Use `init_time_s` to offset the profile clock.
+
+By default, both directions measure elapsed radio time from the first received sample, even when a USRP clock starts at a large nonzero timestamp. The wait for the first uplink grant counts towards that time. With `start_on_pdu = true`, each enabled direction starts its own clock on its first block after the first successful PDU session. Earlier samples pass through unchanged.
 
 ## Check the result
 

@@ -27,7 +27,7 @@ public:
     int                         thread_priority = -1;
   };
 
-  slot_sync(srslog::basic_logger& logger, std::shared_ptr<doppler> dl_doppler_ = nullptr);
+  slot_sync(srslog::basic_logger& logger, const doppler_channels& channels = {});
   ~slot_sync();
 
   bool init(const args_t& args, stack_interface_phy_nr* stack_, srsran::radio_interface_phy* radio_);
@@ -52,7 +52,7 @@ private:
   srslog::basic_logger&        logger;
   stack_interface_phy_nr*      stack = nullptr;
   srsran::radio_interface_phy* radio = nullptr;
-  std::shared_ptr<doppler>     dl_doppler;
+  doppler_channels             channels;
   srsran::rf_timestamp_t       last_rx_time;
   srsran_ue_sync_nr_t          ue_sync_nr          = {};
   srsran_timestamp_t           stack_tti_ts_new    = {};

@@ -30,6 +30,10 @@ public:
 
   /// Validate and load the profile before starting the radio threads.
   bool init(const args_t& args, double srate_hz, std::string& error);
+
+  /// Use the first RX timestamp as the common time origin before dispatching any UL workers.
+  void set_time_origin(const srsran_timestamp_t& timestamp) { time_origin = timestamp; }
+
   void apply(cf_t* samples, uint32_t count, const srsran_timestamp_t& timestamp);
 
 private:
@@ -48,6 +52,7 @@ private:
   double               fd_hz          = 0;
   double               period_s       = 0;
   double               init_time_s    = 0;
+  srsran_timestamp_t   time_origin    = {};
   double               hst_crossing_s = 0;
   uint32_t             block_size     = 0;
   std::vector<point_t> points;

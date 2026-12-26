@@ -12,7 +12,7 @@ sync_sa::sync_sa(srslog::basic_logger& logger_, worker_pool& workers_, const dop
   workers(workers_),
   ul_doppler(channels.ul),
   searcher(logger_),
-  slot_synchronizer(logger_, channels.dl),
+  slot_synchronizer(logger_, channels),
   ta(logger_)
 {}
 
