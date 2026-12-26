@@ -17,7 +17,7 @@ namespace srsue {
 class phy_nr_sa final : public ue_phy_base, public phy_interface_stack_nr, public srsran::phy_interface_radio
 {
 public:
-  phy_nr_sa(const char* logname);
+  phy_nr_sa(const char* logname, const nr::doppler_channels& channels = {});
   ~phy_nr_sa() final { stop(); }
 
   int  init(const phy_args_nr_t& args_, stack_interface_phy_nr* stack_, srsran::radio_interface_phy* radio_);

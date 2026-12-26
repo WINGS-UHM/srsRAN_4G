@@ -1327,6 +1327,9 @@ int nas_5g::add_pdu_session(uint16_t                      pdu_session_id,
     return SRSRAN_ERROR;
   }
   pdu_sessions[pdu_session_id - 1].established = true;
+  if (cfg.first_session_established) {
+    cfg.first_session_established->store(true, std::memory_order_relaxed);
+  }
 
   if (pdu_session_type == LIBLTE_MME_PDN_TYPE_IPV4V6 || pdu_session_type == LIBLTE_MME_PDN_TYPE_IPV4) {
     logger.info("PDU Session Establishment successful. IP: %u.%u.%u.%u",

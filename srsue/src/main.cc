@@ -26,6 +26,7 @@
 #include <csignal>
 #include <iostream>
 #include <pthread.h>
+#include <sstream>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
@@ -121,6 +122,92 @@ static bool validate_tdd_sa(const all_args_t& args, uint16_t band)
          << endl;
     return false;
   }
+  return true;
+}
+
+static bool configure_doppler(all_args_t& args, const bpo::variables_map& vm, bool uplink)
+{
+  auto&             channel = uplink ? args.phy.ul_channel_args : args.phy.dl_channel_args;
+  const std::string key     = uplink ? "channel.ul.hst." : "channel.dl.hst.";
+  const bool        sa      = args.phy.nof_lte_carriers == 0 && args.phy.nof_nr_carriers > 0;
+
+  nr::doppler::args_t cfg;
+  cfg.model       = vm[key + "model"].as<string>();
+  cfg.fd_hz       = vm[key + "fd_hz"].as<double>();
+  cfg.period_s    = vm[key + "period_s"].as<double>();
+  cfg.init_time_s = vm[key + "init_time_s"].as<double>();
+  cfg.csv_file    = vm[key + "csv_file"].as<string>();
+
+  // Preserve the existing LTE and NSA channel emulator and its configuration.
+  if (!sa) {
+    channel.hst_fd_hz       = cfg.fd_hz;
+    channel.hst_period_s    = cfg.period_s;
+    channel.hst_init_time_s = cfg.init_time_s;
+  }
+  if (!channel.enable || !channel.hst_enable) {
+    return true;
+  }
+  const bool deferred = vm[key + "start_on_pdu"].as<bool>();
+  if (!sa && cfg.model == "hst" && !deferred && cfg.csv_file.empty() && !vm.count(key + "displacement_mm")) {
+    return true;
+  }
+  if (!sa || args.phy.nof_nr_carriers != 1 || args.rf.nof_antennas != 1 || args.rf.device_name != "zmq") {
+    cout << key << "model requires one NR standalone carrier, one antenna and rf.device_name = zmq." << endl;
+    return false;
+  }
+  if (cfg.model == "csv" && !vm[key + "fd_hz"].defaulted()) {
+    cout << key << "model = csv takes its frequencies from csv_file. Omit fd_hz." << endl;
+    return false;
+  }
+  if (vm.count(key + "displacement_mm")) {
+    const double amplitude_mm = vm[key + "displacement_mm"].as<double>();
+    if (cfg.model != "sinusoidal" || !std::isfinite(amplitude_mm) || amplitude_mm < 0 ||
+        !vm[key + "fd_hz"].defaulted()) {
+      cout << key << "displacement_mm requires a nonnegative sinusoidal amplitude and no explicit fd_hz." << endl;
+      return false;
+    }
+    // One-way radial motion uses the logical NR carrier, including when an RF override is set.
+    srsran::srsran_band_helper bands;
+    const uint32_t             dl_arfcn = args.stack.rrc_nr.dl_nr_arfcn;
+    const double carrier_hz = bands.nr_arfcn_to_freq(uplink ? bands.get_ul_arfcn_from_dl_arfcn(dl_arfcn) : dl_arfcn);
+    if (carrier_hz <= 0 || cfg.period_s <= 0) {
+      cout << key << "displacement_mm requires a valid carrier and a positive period_s." << endl;
+      return false;
+    }
+    cfg.fd_hz = 2 * M_PI * (amplitude_mm * 1e-3) * carrier_hz / (299792458.0 * cfg.period_s);
+  }
+  if (deferred) {
+    auto& ready = args.stack.nas_5g.first_session_established;
+    if (!ready) {
+      ready = std::make_shared<std::atomic<bool> >(false);
+    }
+    cfg.session_ready = ready;
+  }
+
+  auto& profile = uplink ? args.nr_doppler.ul : args.nr_doppler.dl;
+  profile       = std::make_shared<nr::doppler>();
+  std::string error;
+  if (!profile->init(cfg, args.rf.srate_hz, error)) {
+    cout << key << error << endl;
+    return false;
+  }
+
+  std::ostringstream description;
+  description << (uplink ? "UL " : "DL ") << cfg.model;
+  if (cfg.model == "csv") {
+    description << ", file = " << cfg.csv_file;
+  } else {
+    description << ", fd = " << cfg.fd_hz << " Hz";
+    if (cfg.model != "constant") {
+      description << ", period = " << cfg.period_s << " s";
+    }
+  }
+  const bool color = isatty(STDOUT_FILENO);
+  srsran::console("%s[INFO] [UE-DOPPLER]%s %s, start = %s\n",
+                  color ? "\033[32m" : "",
+                  color ? "\033[0m" : "",
+                  description.str().c_str(),
+                  deferred ? "first PDU session" : "radio startup");
   return true;
 }
 
@@ -290,13 +377,17 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     ("channel.dl.rlf.enable",        bpo::value<bool>(&args->phy.dl_channel_args.rlf_enable)->default_value(false),             "Enable/Disable Radio-Link Failure simulator")
     ("channel.dl.rlf.t_on_ms",       bpo::value<uint32_t >(&args->phy.dl_channel_args.rlf_t_on_ms)->default_value(10000),       "Time for On state of the channel (ms)")
     ("channel.dl.rlf.t_off_ms",      bpo::value<uint32_t >(&args->phy.dl_channel_args.rlf_t_off_ms)->default_value(2000),       "Time for Off state of the channel (ms)")
-    ("channel.dl.hst.enable",        bpo::value<bool>(&args->phy.dl_channel_args.hst_enable)->default_value(false),             "Enable/Disable HST simulator")
-    ("channel.dl.hst.period_s",      bpo::value<float>(&args->phy.dl_channel_args.hst_period_s)->default_value(7.2f),           "HST simulation period in seconds")
-    ("channel.dl.hst.fd_hz",         bpo::value<float>(&args->phy.dl_channel_args.hst_fd_hz)->default_value(+750.0f),           "Doppler frequency in Hz")
-    ("channel.dl.hst.init_time_s",   bpo::value<float>(&args->phy.dl_channel_args.hst_init_time_s)->default_value(0),           "Initial time in seconds")
+    ("channel.dl.hst.enable",        bpo::value<bool>(&args->phy.dl_channel_args.hst_enable)->default_value(false),            "Enable Doppler emulation")
+    ("channel.dl.hst.model",         bpo::value<string>()->default_value("hst"),                                               "Doppler model: hst, constant, sinusoidal or csv (additional models for NR SA ZMQ)")
+    ("channel.dl.hst.period_s",      bpo::value<double>()->default_value(7.2),                                                 "Doppler period in seconds")
+    ("channel.dl.hst.fd_hz",         bpo::value<double>()->default_value(750.0),                                               "Doppler frequency in Hz")
+    ("channel.dl.hst.init_time_s",   bpo::value<double>()->default_value(0.0),                                                 "Initial time in seconds")
+    ("channel.dl.hst.displacement_mm", bpo::value<double>(),                                                                    "NR SA ZMQ sinusoidal displacement amplitude in mm instead of fd_hz")
+    ("channel.dl.hst.csv_file",      bpo::value<string>()->default_value(""),                                                  "NR SA ZMQ Doppler trace (time_s,fd_hz)")
+    ("channel.dl.hst.start_on_pdu",  bpo::value<bool>()->default_value(false),                                                 "Start NR SA ZMQ Doppler at the first PDU session")
 
     /* Uplink Channel emulator section */
-    ("channel.ul.enable",            bpo::value<bool>(&args->phy.ul_channel_args.enable)->default_value(false),                  "Enable/Disable internal Downlink channel emulator")
+    ("channel.ul.enable",            bpo::value<bool>(&args->phy.ul_channel_args.enable)->default_value(false),                  "Enable/Disable internal Uplink channel emulator")
     ("channel.ul.awgn.enable",       bpo::value<bool>(&args->phy.ul_channel_args.awgn_enable)->default_value(false),             "Enable/Disable AWGN simulator")
     ("channel.ul.awgn.snr",          bpo::value<float>(&args->phy.ul_channel_args.awgn_snr_dB)->default_value(30.0f),            "Noise level in decibels full scale (dBfs)")
     ("channel.ul.awgn.signal_power", bpo::value<float>(&args->phy.ul_channel_args.awgn_signal_power_dBfs)->default_value(30.0f), "Transmitted signal power in decibels full scale (dBfs)")
@@ -310,10 +401,14 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     ("channel.ul.rlf.enable",        bpo::value<bool>(&args->phy.ul_channel_args.rlf_enable)->default_value(false),              "Enable/Disable Radio-Link Failure simulator")
     ("channel.ul.rlf.t_on_ms",       bpo::value<uint32_t >(&args->phy.ul_channel_args.rlf_t_on_ms)->default_value(10000),        "Time for On state of the channel (ms)")
     ("channel.ul.rlf.t_off_ms",      bpo::value<uint32_t >(&args->phy.ul_channel_args.rlf_t_off_ms)->default_value(2000),        "Time for Off state of the channel (ms)")
-    ("channel.ul.hst.enable",        bpo::value<bool>(&args->phy.ul_channel_args.hst_enable)->default_value(false),              "Enable/Disable HST simulator")
-    ("channel.ul.hst.period_s",      bpo::value<float>(&args->phy.ul_channel_args.hst_period_s)->default_value(7.2f),            "HST simulation period in seconds")
-    ("channel.ul.hst.fd_hz",         bpo::value<float>(&args->phy.ul_channel_args.hst_fd_hz)->default_value(+750.0f),            "Doppler frequency in Hz")
-    ("channel.ul.hst.init_time_s",   bpo::value<float>(&args->phy.ul_channel_args.hst_init_time_s)->default_value(0),            "Initial time in seconds")
+    ("channel.ul.hst.enable",        bpo::value<bool>(&args->phy.ul_channel_args.hst_enable)->default_value(false),            "Enable Doppler emulation")
+    ("channel.ul.hst.model",         bpo::value<string>()->default_value("hst"),                                               "Doppler model: hst, constant, sinusoidal or csv (additional models for NR SA ZMQ)")
+    ("channel.ul.hst.period_s",      bpo::value<double>()->default_value(7.2),                                                 "Doppler period in seconds")
+    ("channel.ul.hst.fd_hz",         bpo::value<double>()->default_value(750.0),                                               "Doppler frequency in Hz")
+    ("channel.ul.hst.init_time_s",   bpo::value<double>()->default_value(0.0),                                                 "Initial time in seconds")
+    ("channel.ul.hst.displacement_mm", bpo::value<double>(),                                                                    "NR SA ZMQ sinusoidal displacement amplitude in mm instead of fd_hz")
+    ("channel.ul.hst.csv_file",      bpo::value<string>()->default_value(""),                                                  "NR SA ZMQ Doppler trace (time_s,fd_hz)")
+    ("channel.ul.hst.start_on_pdu",  bpo::value<bool>()->default_value(false),                                                 "Start NR SA ZMQ Doppler at the first PDU session")
 
     /* CFR section */
     ("cfr.enable", bpo::value<bool>(&args->phy.cfr_args.enable)->default_value(args->phy.cfr_args.enable), "CFR enable")
@@ -763,7 +858,7 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
 #else
   if (vm.count("rat.nr.data_sim") && vm["rat.nr.data_sim"].as<string>() != "0") {
     const bool color = isatty(STDOUT_FILENO);
-    srsran::console("%s[INFO] [UE-DATA]%s Simulation parameters ignored. Use isacue to enable.\n",
+    srsran::console("%s[INFO] [UE-DATA]%s Ignoring data_sim settings. Use isacue to generate uplink load.\n",
                     color ? "\033[32m" : "",
                     color ? "\033[0m" : "");
   }
@@ -832,6 +927,9 @@ static int parse_args(all_args_t* args, int argc, char* argv[])
     args->phy.nr_max_nof_prb = std::max(args->phy.nr_max_nof_prb, nr.nof_prb);
   }
   if ((n78 || n257) && !validate_tdd_sa(*args, n257 ? 257 : 78)) {
+    return SRSRAN_ERROR;
+  }
+  if (!configure_doppler(*args, vm, false) || !configure_doppler(*args, vm, true)) {
     return SRSRAN_ERROR;
   }
 

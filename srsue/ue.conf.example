@@ -262,6 +262,8 @@ enable = false
 #####################################################################
 # Channel emulator options:
 # enable:            Enable/Disable internal Downlink/Uplink channel emulator
+# NR SA supports Doppler on one ZeroMQ carrier and one antenna. Enable both
+# the direction and its hst section. The other channel models are LTE options.
 #
 # -- AWGN Generator
 # awgn.enable:       Enable/disable AWGN generator
@@ -285,11 +287,16 @@ enable = false
 # rlf.t_on_ms:       Time for On state of the channel (ms)
 # rlf.t_off_ms:      Time for Off state of the channel (ms)
 #
-# -- High Speed Train Doppler model simulator
-# hst.enable:        Enable/Disable HST simulator
-# hst.period_s:      HST simulation period in seconds
-# hst.fd_hz:         Doppler frequency in Hz
-# hst.init_time_s:   Initial time in seconds
+# -- Doppler
+# hst.enable:          Enable/disable Doppler for this direction
+# hst.model:           hst (default), constant, sinusoidal or csv. LTE uses hst.
+# hst.period_s:        Period of the train or sinusoidal motion in seconds
+# hst.fd_hz:           Signed shift in Hz, or peak shift for a periodic model
+# hst.init_time_s:     Initial time in seconds
+# hst.displacement_mm: One-way sinusoidal displacement amplitude instead of fd_hz
+# hst.csv_file:        CSV of time_s,fd_hz starting at zero. Omit fd_hz for csv.
+# hst.start_on_pdu:    Start at the first block after NR PDU session establishment
+# See srsue/nr-doppler.md for examples and the Doppler sign convention.
 #####################################################################
 [channel.dl]
 #enable        = false
@@ -297,6 +304,7 @@ enable = false
 [channel.dl.awgn]
 #enable        = false
 #snr           = 30
+#signal_power  = 0
 
 [channel.dl.fading]
 #enable        = false
@@ -316,16 +324,21 @@ enable = false
 
 [channel.dl.hst]
 #enable        = false
+#model         = hst
 #period_s      = 7.2
 #fd_hz         = 750.0
 #init_time_s   = 0.0
+#displacement_mm = 10
+#csv_file      = motion.csv
+#start_on_pdu  = false
 
 [channel.ul]
 #enable        = false
 
 [channel.ul.awgn]
 #enable        = false
-#n0            = -30
+#snr           = 30
+#signal_power  = 30
 
 [channel.ul.fading]
 #enable        = false
@@ -345,9 +358,13 @@ enable = false
 
 [channel.ul.hst]
 #enable        = false
+#model         = hst
 #period_s      = 7.2
-#fd_hz         = -750.0
+#fd_hz         = 750.0
 #init_time_s   = 0.0
+#displacement_mm = 10
+#csv_file      = motion.csv
+#start_on_pdu  = false
 
 #####################################################################
 # PHY configuration options

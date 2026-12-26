@@ -5,6 +5,8 @@
 #define SRSUE_NAS_CONFIG_H
 
 #include "srsran/interfaces/ue_nas_interfaces.h"
+#include <atomic>
+#include <memory>
 #include <string>
 
 namespace srsue {
@@ -53,6 +55,7 @@ public:
   bool enable_slicing;
   int  nssai_sst;
   int  nssai_sd;
+  std::shared_ptr<std::atomic<bool> > first_session_established; ///< Optional one-shot notification.
 };
 
 } // namespace srsue

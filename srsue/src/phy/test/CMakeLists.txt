@@ -81,6 +81,10 @@ add_executable(nr_sa_uplink_timing_test nr_sa_uplink_timing_test.cc)
 target_link_libraries(nr_sa_uplink_timing_test srsran_common srsran_phy)
 add_nr_test(nr_sa_uplink_timing_test nr_sa_uplink_timing_test)
 
+add_executable(nr_doppler_test nr_doppler_test.cc)
+target_link_libraries(nr_doppler_test srsue_phy srsran_common srsran_phy)
+add_nr_test(nr_doppler_test nr_doppler_test)
+
 add_executable(nr_ulsch_cache_test nr_ulsch_cache_test.cc)
 target_link_libraries(nr_ulsch_cache_test srsran_common srsran_phy)
 add_nr_test(nr_ulsch_cache_test nr_ulsch_cache_test)

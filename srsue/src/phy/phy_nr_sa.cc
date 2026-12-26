@@ -50,11 +50,11 @@ bool phy_nr_sa::check_args(const phy_args_nr_t& args_)
   return true;
 }
 
-phy_nr_sa::phy_nr_sa(const char* logname) :
+phy_nr_sa::phy_nr_sa(const char* logname, const nr::doppler_channels& channels) :
   logger(srslog::fetch_basic_logger(logname)),
   logger_phy_lib(srslog::fetch_basic_logger("PHY_LIB")),
-  sync(logger, workers),
-  workers(logger, 4)
+  workers(logger, 4),
+  sync(logger, workers, channels)
 {}
 
 int phy_nr_sa::init(const phy_args_nr_t& args_, stack_interface_phy_nr* stack_, srsran::radio_interface_phy* radio_)

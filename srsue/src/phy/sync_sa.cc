@@ -6,8 +6,14 @@
 
 namespace srsue {
 namespace nr {
-sync_sa::sync_sa(srslog::basic_logger& logger_, worker_pool& workers_) :
-  logger(logger_), workers(workers_), slot_synchronizer(logger_), searcher(logger_), ta(logger_), srsran::thread("SYNC")
+sync_sa::sync_sa(srslog::basic_logger& logger_, worker_pool& workers_, const doppler_channels& channels) :
+  srsran::thread("SYNC"),
+  logger(logger_),
+  workers(workers_),
+  ul_doppler(channels.ul),
+  searcher(logger_),
+  slot_synchronizer(logger_, channels.dl),
+  ta(logger_)
 {}
 
 sync_sa::~sync_sa()
@@ -435,6 +441,10 @@ void sync_sa::worker_end(const srsran::phy_common_interface::worker_context_t& w
 
   // Check if any worker had a transmission
   if (tx_enable) {
+    // Use the final timed TX timestamp, including timing advance.
+    if (ul_doppler) {
+      ul_doppler->apply(tx_buffer.get(0), tx_buffer.get_nof_samples(), tx_time.get(0));
+    }
     // Actual baseband transmission
     radio->tx(tx_buffer, tx_time);
   } else {

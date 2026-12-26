@@ -15,6 +15,7 @@ If you previously used `srsue` to generate uplink load on this branch, **switch 
 
 ## What this branch adds
 
+- **NR Doppler over ZeroMQ.** Both executables can apply a [phase-continuous Doppler shift](srsue/nr-doppler.md) to the uplink, downlink or both. Choose constant frequency, sinusoidal motion, a high-speed train or a CSV trace. The effect is off by default and works independently of `data_sim`.
 - **Scheduled uplink load.** After the UE establishes a PDU session and configures its data bearer, it reports demand to the gNB. The gNB schedules the physical uplink shared channel (PUSCH). The UE fills available space with repeatable MAC padding, so the gNB can estimate the channel without forwarding dummy IP packets to the core.
 - **LDPC encoder cache.** Each PHY worker [caches four recent encodings](srsue/hdr/phy/nr/ulsch_cache.h) for simulated blocks carrying no RLC data. The [encoder](lib/src/phy/phch/sch_nr.c) checks the complete block and coding parameters before reuse. Rate matching, modulation and waveform generation still run for every transmission.
 - **Recovery after interruptions.** After a confirmed loss of synchronization, [uplink HARQ](srsue/src/stack/mac_nr/ul_harq_nr.cc) can replace a stale block when the gNB requests a different size. Valid retries keep their original bytes. An [optional UHD setting](#usrp-b200-and-x310) also shortens recovery from transmit faults.
@@ -142,5 +143,7 @@ To try faster TX recovery, append `,tx_recovery=fast` to the UE's UHD `device_ar
 Original srsRAN 4G software © 2013–2026 Software Radio Systems Limited. See the [upstream project](https://github.com/srsran/srsRAN_4G) and [documentation](https://docs.srsran.com/projects/4g/).
 
 WINGS-UHM Lab extended [srsUE](srsue/) with NR plotting, single-channel PPS synchronization, n78 and n257 standalone operation, and the uplink load generator on this branch. The LTE suite also includes [srsENB](srsenb/) and [srsEPC](srsepc/).
+
+This fork added uplink and downlink Doppler emulation for NR SA over ZeroMQ on 2026-12-25.
 
 This fork is distributed under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`). See the [copyright notices](COPYRIGHTS.txt) and [third-party licenses](LICENSES/).

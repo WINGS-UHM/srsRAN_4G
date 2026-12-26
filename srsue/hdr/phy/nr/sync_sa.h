@@ -57,7 +57,7 @@ public:
     }
   };
 
-  sync_sa(srslog::basic_logger& logger, worker_pool& workers_);
+  sync_sa(srslog::basic_logger& logger, worker_pool& workers_, const doppler_channels& channels = {});
   ~sync_sa();
 
   bool                init(const args_t& args_, stack_interface_phy_nr* stack_, srsran::radio_interface_phy* radio_);
@@ -82,6 +82,7 @@ private:
   srslog::basic_logger&        logger;          ///< General PHY logger
   worker_pool&                 workers;
   nr_rf_tuning_t               tuning;
+  std::shared_ptr<doppler>     ul_doppler;
 
   // FSM that manages RRC commands for cell search/select/sync procedures
   std::mutex rrc_mutex;
