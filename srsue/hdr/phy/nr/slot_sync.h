@@ -4,6 +4,7 @@
 #ifndef SRSUE_SLOT_SYNC_H
 #define SRSUE_SLOT_SYNC_H
 
+#include "channel.h"
 #include "srsran/interfaces/radio_interfaces.h"
 #include "srsran/interfaces/ue_nr_interfaces.h"
 #include "srsran/radio/rf_buffer.h"
@@ -26,7 +27,7 @@ public:
     int                         thread_priority = -1;
   };
 
-  slot_sync(srslog::basic_logger& logger);
+  slot_sync(srslog::basic_logger& logger, const channel_pair& channels = {});
   ~slot_sync();
 
   bool init(const args_t& args, stack_interface_phy_nr* stack_, srsran::radio_interface_phy* radio_);
@@ -51,6 +52,7 @@ private:
   srslog::basic_logger&        logger;
   stack_interface_phy_nr*      stack = nullptr;
   srsran::radio_interface_phy* radio = nullptr;
+  channel_pair                 channels;
   srsran::rf_timestamp_t       last_rx_time;
   srsran_ue_sync_nr_t          ue_sync_nr          = {};
   srsran_timestamp_t           stack_tti_ts_new    = {};

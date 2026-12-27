@@ -20,6 +20,13 @@ typedef enum {
   srsran_channel_fading_model_etu,
 } srsran_channel_fading_model_t;
 
+/// Read-only power delay profile shared by the LTE and NR channel emulators.
+typedef struct {
+  uint32_t     nof_taps;
+  const float* delay_ns;
+  const float* power_db;
+} srsran_channel_fading_profile_t;
+
 typedef struct {
   // Configuration parameters
   float                         srate;   // Sampling rate: 1.92e6, 3.84e6, ..., 23.04e6, 30.72e6
@@ -51,6 +58,9 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+SRSRAN_API int srsran_channel_fading_get_profile(srsran_channel_fading_model_t    model,
+                                                 srsran_channel_fading_profile_t* profile);
 
 SRSRAN_API int srsran_channel_fading_init(srsran_channel_fading_t* q, double srate, const char* model, uint32_t seed);
 

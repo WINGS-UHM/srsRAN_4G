@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 #####################################################################
-#                   srsUE configuration file
+#                srsue and isacue configuration file
 #####################################################################
 
 #####################################################################
@@ -45,6 +45,9 @@ tx_gain = 80
 #     USRP B210: send_frame_size=512,recv_frame_size=512
 
 #device_args = auto
+# Optional UHD recovery for delayed TX burst acknowledgements. This keeps RX samples on TX-only faults
+# and limits the ACK wait to 10 ms of radio time. Omit tx_recovery to retain the default behavior.
+#device_args = type=b200,tx_recovery=fast
 #time_adv_nsamples = auto
 #continuous_tx     = auto
 
@@ -76,6 +79,15 @@ dl_earfcn = 3350
 [rat.nr]
 # bands = 78
 # nof_carriers = 0
+
+# isacue only. srsue accepts this profile and ignores all three settings.
+# NR SA uplink load as a percentage of uplink PRB-symbols (0 disables it).
+# With data_sim > 0, exclusive drops uplink IP traffic on the selected bearer.
+# Use adaptive for a baseline or additive to request extra load alongside real traffic.
+# See srsue/data-sim.md for the mode details and counters.
+# data_sim = 0
+# data_sim_mode = exclusive
+# data_sim_seed = 42
 
 # n78 SA example. Set rat.eutra.nof_carriers to 0 and rat.nr.nof_carriers to 1.
 # The initial common SCS is 15 or 30 kHz. RRC can activate a 60 kHz data BWP.
@@ -250,15 +262,20 @@ enable = false
 #####################################################################
 # Channel emulator options:
 # enable:            Enable/Disable internal Downlink/Uplink channel emulator
+# NR SA supports Doppler, AWGN and fading on one carrier and one antenna
+# with ZeroMQ or UHD. Enable the direction and each desired effect.
+# Uplink effects change the transmitted waveform. Delay and RLF are LTE options.
 #
 # -- AWGN Generator
 # awgn.enable:       Enable/disable AWGN generator
 # awgn.snr:          SNR in dB
-# awgn.signal_power: Received signal power in decibels full scale (dBfs)
+# awgn.signal_power: Reference signal power in dBFS. Noise power = signal_power - snr.
+#                    Set explicitly for each direction, e.g. -12 with snr = 35.
 #
 # -- Fading emulator
 # fading.enable:     Enable/disable fading simulator
-# fading.model:      Fading model + maximum doppler (E.g. none, epa5, eva70, etu300, etc)
+# fading.model:      none or profile + maximum Doppler in Hz (epa5, eva70, etu300).
+#                    Use epa0 for a static multipath channel.
 #
 # -- Delay Emulator     delay(t) = delay_min + (delay_max - delay_min) * (1 + sin(2pi*t/period)) / 2
 #                       Maximum speed [m/s]: (delay_max - delay_min) * pi * 300 / period
@@ -273,11 +290,16 @@ enable = false
 # rlf.t_on_ms:       Time for On state of the channel (ms)
 # rlf.t_off_ms:      Time for Off state of the channel (ms)
 #
-# -- High Speed Train Doppler model simulator
-# hst.enable:        Enable/Disable HST simulator
-# hst.period_s:      HST simulation period in seconds
-# hst.fd_hz:         Doppler frequency in Hz
-# hst.init_time_s:   Initial time in seconds
+# -- Doppler
+# hst.enable:          Enable/disable Doppler for this direction
+# hst.model:           hst (default), constant, sinusoidal or csv. LTE uses hst.
+# hst.period_s:        Period of the train or sinusoidal motion in seconds
+# hst.fd_hz:           Signed shift in Hz, or peak shift for a periodic model
+# hst.init_time_s:     Initial time in seconds
+# hst.displacement_mm: One-way sinusoidal displacement amplitude instead of fd_hz
+# hst.csv_file:        CSV of time_s,fd_hz starting at zero. Omit fd_hz for csv.
+# hst.start_on_pdu:    Defer only Doppler until the first NR PDU session.
+# See srsue/nr-doppler.md for channel examples and the Doppler sign convention.
 #####################################################################
 [channel.dl]
 #enable        = false
@@ -285,6 +307,7 @@ enable = false
 [channel.dl.awgn]
 #enable        = false
 #snr           = 30
+#signal_power  = 0
 
 [channel.dl.fading]
 #enable        = false
@@ -304,16 +327,21 @@ enable = false
 
 [channel.dl.hst]
 #enable        = false
+#model         = hst
 #period_s      = 7.2
 #fd_hz         = 750.0
 #init_time_s   = 0.0
+#displacement_mm = 10
+#csv_file      = motion.csv
+#start_on_pdu  = false
 
 [channel.ul]
 #enable        = false
 
 [channel.ul.awgn]
 #enable        = false
-#n0            = -30
+#snr           = 30
+#signal_power  = 30
 
 [channel.ul.fading]
 #enable        = false
@@ -333,9 +361,13 @@ enable = false
 
 [channel.ul.hst]
 #enable        = false
+#model         = hst
 #period_s      = 7.2
-#fd_hz         = -750.0
+#fd_hz         = 750.0
 #init_time_s   = 0.0
+#displacement_mm = 10
+#csv_file      = motion.csv
+#start_on_pdu  = false
 
 #####################################################################
 # PHY configuration options

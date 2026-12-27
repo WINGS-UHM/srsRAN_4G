@@ -653,6 +653,10 @@ add_executable(pucch_nr_test pucch_nr_test.c)
 target_link_libraries(pucch_nr_test srsran_phy)
 add_nr_test(pucch_nr_test pucch_nr_test)
 
+add_executable(ulsch_nr_cache_test ulsch_nr_cache_test.c)
+target_link_libraries(ulsch_nr_cache_test srsran_phy)
+add_nr_test(ulsch_nr_cache_test ulsch_nr_cache_test)
+
 add_executable(sch_nr_test sch_nr_test.c)
 target_link_libraries(sch_nr_test srsran_phy)
 add_nr_test(sch_nr_test sch_nr_test -P 52 -p 1 -r 0)

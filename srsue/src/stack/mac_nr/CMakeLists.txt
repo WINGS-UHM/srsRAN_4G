@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 set(SOURCES mac_nr.cc
+            data_sim_nr.cc
             proc_ra_nr.cc
             proc_bsr_nr.cc
             proc_sr_nr.cc

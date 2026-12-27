@@ -16,6 +16,39 @@ using namespace srsran;
 
 #define HAVE_PCAP 0
 
+int pdu_session_test()
+{
+  class test_gw : public gw_dummy
+  {
+  public:
+    int setup_if_addr(uint32_t, uint8_t, uint32_t, uint8_t*, char*) override { return result; }
+    int result = SRSRAN_ERROR;
+  } gw;
+
+  task_scheduler               sched{16, 8};
+  srsue::nas_5g                nas(srslog::fetch_basic_logger("NAS-5G"), &sched);
+  nas_5g_args_t                cfg     = {};
+  nas_5g_metrics_t             metrics = {};
+  nas_5g_interface_procedures& proc    = nas;
+  cfg.pdu_session_cfgs.resize(2);
+  TESTASSERT(nas.init(nullptr, nullptr, &gw, cfg) == SRSRAN_SUCCESS);
+  TESTASSERT(nas.get_active_pdu_session_id() == 0);
+  TESTASSERT(proc.add_pdu_session(1, LIBLTE_MME_PDN_TYPE_IPV4, {}) == SRSRAN_ERROR);
+  TESTASSERT(nas.get_active_pdu_session_id() == 0);
+  gw.result = SRSRAN_SUCCESS;
+  TESTASSERT(proc.add_pdu_session(0, LIBLTE_MME_PDN_TYPE_IPV4, {}) == SRSRAN_ERROR);
+  TESTASSERT(proc.add_pdu_session(3, LIBLTE_MME_PDN_TYPE_IPV4, {}) == SRSRAN_ERROR);
+  TESTASSERT(proc.add_pdu_session(2, LIBLTE_MME_PDN_TYPE_IPV4, {}) == SRSRAN_SUCCESS);
+  TESTASSERT(nas.get_active_pdu_session_id() == 2);
+  nas.get_metrics(metrics);
+  TESTASSERT(metrics.nof_active_pdu_sessions == 1);
+  TESTASSERT(proc.add_pdu_session(1, LIBLTE_MME_PDN_TYPE_IPV4, {}) == SRSRAN_SUCCESS);
+  TESTASSERT(nas.get_active_pdu_session_id() == 1);
+  nas.get_metrics(metrics);
+  TESTASSERT(metrics.nof_active_pdu_sessions == 2);
+  return SRSRAN_SUCCESS;
+}
+
 int amf_attach_request_test(srsran::nas_pcap* pcap)
 {
   int ret = SRSRAN_ERROR;
@@ -93,6 +126,7 @@ int main(int argc, char** argv)
 
   // Start the log backend.
   srslog::init();
+  TESTASSERT(pdu_session_test() == SRSRAN_SUCCESS);
 #if HAVE_PCAP
   srsran::nas_pcap pcap;
   pcap.open("nas_5g_test.pcap", 0, srsran::srsran_rat_t::nr);

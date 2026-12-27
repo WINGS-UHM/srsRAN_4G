@@ -214,8 +214,9 @@ int ue_stack_lte::init(const stack_args_t& args_)
     sdap.init(&sdap_pdcp, gw);
   }
 
-  mac_nr_args_t mac_nr_args = {};
-  mac_nr.init(mac_nr_args, phy_nr, &rlc_nr, &rrc_nr);
+  if (mac_nr.init(args.mac_nr, phy_nr, &rlc_nr, &rrc_nr) != SRSRAN_SUCCESS) {
+    return SRSRAN_ERROR;
+  }
   rlc_nr.init(&pdcp_nr, &rrc_nr, task_sched.get_timer_handler(), 0 /* RB_ID_SRB0 */);
   pdcp_nr.init(&rlc_nr, &rrc_nr, gw);
   rrc_nr.init(phy_nr,
@@ -233,7 +234,9 @@ int ue_stack_lte::init(const stack_args_t& args_)
   rrc.init(phy, &mac, &rlc, &pdcp, &nas, usim.get(), gw, &rrc_nr, args.rrc);
 
   if (args.sa_mode) {
-    nas_5g.init(usim.get(), &rrc_nr, gw, args.nas_5g);
+    if (nas_5g.init(usim.get(), &rrc_nr, gw, args.nas_5g) != SRSRAN_SUCCESS) {
+      return SRSRAN_ERROR;
+    }
   }
 
   running = true;
@@ -282,6 +285,7 @@ bool ue_stack_lte::switch_on()
   if (running) {
     stack_logger.info("Triggering NAS switch on");
     if (!ue_task_queue.try_push([this]() {
+          data_sim_paused = false;
           if (args.sa_mode) {
             nas_5g.switch_on();
           } else {
@@ -300,6 +304,8 @@ bool ue_stack_lte::switch_off()
 {
   if (running) {
     ue_task_queue.try_push([this]() {
+      // Withdraw simulated demand while the PHY can still serve outstanding grants.
+      data_sim_paused = true;
       // generate detach request with switch-off flag
       nas.switch_off();
     });
@@ -313,6 +319,7 @@ bool ue_stack_lte::enable_data()
     ue_task_queue.try_push([this]() {
       // perform attach request
       srsran::console("Turning off airplane mode.\n");
+      data_sim_paused = false;
       nas.enable_data();
     });
   }
@@ -325,6 +332,7 @@ bool ue_stack_lte::disable_data()
     ue_task_queue.try_push([this]() {
       // generate detach request
       srsran::console("Turning on airplane mode.\n");
+      data_sim_paused = true;
       nas.disable_data();
     });
   }
@@ -404,6 +412,10 @@ void ue_stack_lte::remove_eps_bearer(uint8_t eps_bearer_id)
 void ue_stack_lte::write_sdu(uint32_t eps_bearer_id, srsran::unique_byte_buffer_t sdu)
 {
   auto bearer = bearers.get_radio_bearer(eps_bearer_id);
+  // Drop only gateway traffic on the simulated DRB. Signalling and RLC control still use the normal path.
+  if (args.mac_nr.data_sim.percent && bearer.rat == srsran_rat_t::nr && mac_nr.discard_data_sdu(bearer.lcid)) {
+    return;
+  }
 
   auto task = [this, eps_bearer_id, bearer](srsran::unique_byte_buffer_t& sdu) {
     // route SDU to PDCP entity
@@ -508,6 +520,17 @@ void ue_stack_lte::run_tti_impl(uint32_t tti, uint32_t tti_jump)
   for (uint32_t i = 0; i < tti_jump; ++i) {
     uint32_t next_tti = TTI_SUB(tti, (tti_jump - i - 1));
     mac.run_tti(next_tti);
+    if (args.mac_nr.data_sim.percent && args.sa_mode) {
+      uint32_t lcid    = 0;
+      uint16_t session = nas_5g.get_active_pdu_session_id();
+      if (!data_sim_paused && session && nas_5g.is_registered() && rrc_nr.is_connected()) {
+        auto bearer = bearers.get_radio_bearer(session);
+        if (bearer.rat == srsran_rat_t::nr && pdcp_nr.is_lcid_enabled(bearer.lcid)) {
+          lcid = bearer.lcid;
+        }
+      }
+      mac_nr.step_data_sim(next_tti, lcid, rrc_nr.get_phy_cfg());
+    }
     mac_nr.run_tti(next_tti);
     task_sched.tic();
   }

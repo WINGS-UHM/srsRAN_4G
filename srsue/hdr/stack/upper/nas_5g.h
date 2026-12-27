@@ -49,6 +49,8 @@ public:
 
   // Stack+RRC interface
   bool     is_registered();
+  /// Returns the first established session ID, or zero while the UE has no data session.
+  uint16_t get_active_pdu_session_id() const;
   int      get_k_amf(srsran::as_key_t& k_amf);
   uint32_t get_ul_nas_count();
 
@@ -175,7 +177,6 @@ private:
   // PDU Session Management
   int  add_pdu_session(uint16_t pdu_session_id, uint16_t pdu_session_type, srsran::nas_5g::pdu_address_t pdu_address);
   int  init_pdu_sessions(std::vector<pdu_session_cfg_t> pdu_session_cfgs);
-  int  configure_pdu_session(uint16_t pdu_session_id);
   bool unestablished_pdu_sessions();
   int  get_unestablished_pdu_session(uint16_t& pdu_session_id, pdu_session_cfg_t& pdu_session_cfg);
   int  reset_pdu_sessions();
@@ -188,7 +189,7 @@ private:
     pdu_session_cfg_t pdu_session_cfg;
   };
 
-  std::array<pdu_session_t, MAX_PDU_SESSIONS> pdu_sessions;
+  std::array<pdu_session_t, MAX_PDU_SESSIONS> pdu_sessions = {};
 };
 } // namespace srsue
 #endif

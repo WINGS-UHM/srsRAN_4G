@@ -52,7 +52,7 @@ public:
   void reset();
   int  set_config(const srsran::bsr_cfg_nr_t& bsr_cfg);
 
-  int      setup_lcid(uint32_t lcid, uint32_t lcg, uint32_t priority);
+  int      setup_lcid(uint32_t lcid, uint32_t lcg, uint32_t priority, bool track_initial_demand = false);
   void     timer_expired(uint32_t timer_id);
 
   /// Called by MAC when an UL grant is received

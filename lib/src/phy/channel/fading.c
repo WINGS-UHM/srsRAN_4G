@@ -27,6 +27,17 @@ const static float relative_power_db[4][SRSRAN_CHANNEL_FADING_MAXTAPS] = {
     /* ETU  */ {-1.0f, -1.0f, -1.0f, +0.0f, +0.0f, +0.0f, -3.0f, -5.0f, -7.0f},
 };
 
+int srsran_channel_fading_get_profile(srsran_channel_fading_model_t model, srsran_channel_fading_profile_t* profile)
+{
+  if (!profile || (unsigned)model > srsran_channel_fading_model_etu) {
+    return SRSRAN_ERROR_INVALID_INPUTS;
+  }
+  profile->nof_taps = nof_taps[model];
+  profile->delay_ns = excess_tap_delay_ns[model];
+  profile->power_db = relative_power_db[model];
+  return SRSRAN_SUCCESS;
+}
+
 static inline int parse_model(srsran_channel_fading_t* q, const char* str)
 {
   int      ret    = SRSRAN_SUCCESS;

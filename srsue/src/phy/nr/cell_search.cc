@@ -44,6 +44,7 @@ bool cell_search::start(const cfg_t& cfg)
   ssb_cfg.scs              = cfg.ssb_scs;
   ssb_cfg.pattern          = cfg.ssb_pattern;
   ssb_cfg.duplex_mode      = cfg.duplex_mode;
+  ssb_cfg.enable_multipath = cfg.enable_multipath;
 
   // Print SSB configuration, helps debugging gNb and UE
   if (logger.info.enabled()) {

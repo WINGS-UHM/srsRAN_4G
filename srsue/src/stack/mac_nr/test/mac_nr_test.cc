@@ -864,6 +864,187 @@ int mac_nr_dl_retx_test()
   return SRSRAN_SUCCESS;
 }
 
+static int ul_harq_sync_loss_test()
+{
+  dummy_phy   phy;
+  rlc_dummy   rlc;
+  rrc_dummy   rrc;
+  stack_dummy stack;
+  mac_nr      mac(&stack.task_sched);
+  TESTASSERT(mac.init({}, &phy, &rlc, &rrc) == SRSRAN_SUCCESS);
+  stack.init(&mac, &phy);
+  TESTASSERT(mac.set_crnti(0x4601));
+  srsran::logical_channel_config_t lc = {};
+  lc.lcid                            = 4;
+  lc.priority                        = 5;
+  TESTASSERT(mac.setup_lcid(lc) == SRSRAN_SUCCESS);
+
+  // Two C-RNTI processes have the same TBS before an interruption in PDCCH reception.
+  mac_interface_phy_nr::tb_action_ul_t    action = {};
+  mac_interface_phy_nr::mac_nr_grant_ul_t grant  = {};
+  grant.rnti                                     = 0x4601;
+  grant.tbs                                      = 4612;
+  grant.pid                                      = 3;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.payload->N_bytes == grant.tbs);
+  grant.pid = 4;
+  rlc.write_sdu(4, 24);
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && rlc.get_buffer_state(4) == 0);
+  std::vector<uint8_t> first(action.tb.data(), action.tb.data() + grant.tbs);
+
+  // Without a sync loss a changed size cannot turn a retransmission into a new PDU.
+  rlc.write_sdu(4, 32);
+  grant.pid = 3;
+  grant.tbs = 201;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(!action.tb.enabled && rlc.get_buffer_state(4) == 32);
+
+  // After missed NDI toggles the old TB is stale. Assemble the replacement once, then reuse it.
+  ++grant.sync_id;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.payload->N_bytes == grant.tbs && rlc.get_buffer_state(4) == 0);
+  std::vector<uint8_t> replacement(action.tb.data(), action.tb.data() + grant.tbs);
+  rlc.write_sdu(4, 16);
+  grant.rv = 2;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.rv == 2 && rlc.get_buffer_state(4) == 16);
+  TESTASSERT(std::equal(replacement.begin(), replacement.end(), action.tb.data()));
+
+  // A size-compatible retry on another PID must still contain the original RLC data across the same gap.
+  grant.pid = 4;
+  grant.tbs = 4612;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && std::equal(first.begin(), first.end(), action.tb.data()));
+  grant.tbs = 96;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(!action.tb.enabled && rlc.get_buffer_state(4) == 16);
+  ++grant.sync_id;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.rv == 2 && action.tb.payload->N_bytes == grant.tbs);
+  TESTASSERT(rlc.get_buffer_state(4) == 0);
+  return SRSRAN_SUCCESS;
+}
+
+static int data_sim_grant_test()
+{
+  class sr_phy : public dummy_phy
+  {
+  public:
+    bool has_valid_sr_resource(uint32_t) override { return true; }
+  } phy;
+  rlc_dummy     rlc;
+  rrc_dummy     rrc;
+  stack_dummy   stack;
+  mac_nr        mac(&stack.task_sched);
+  mac_nr_args_t args    = {};
+  args.data_sim.percent = 100;
+  TESTASSERT(mac.init(args, &phy, &rlc, &rrc) == SRSRAN_SUCCESS);
+  stack.init(&mac, &phy);
+  TESTASSERT(mac.set_crnti(0x4601));
+  srsran::sr_cfg_nr_t sr = {};
+  sr.enabled             = true;
+  sr.num_items           = 1;
+  sr.item[0].trans_max   = 8;
+  TESTASSERT(mac.set_config(sr) == SRSRAN_SUCCESS);
+  srsran::phy_cfg_nr_t cfg             = {};
+  cfg.carrier.scs                      = srsran_subcarrier_spacing_30kHz;
+  cfg.carrier.nof_prb                  = 51;
+  cfg.duplex.mode                      = SRSRAN_DUPLEX_MODE_TDD;
+  cfg.duplex.tdd.pattern1.period_ms    = 5;
+  cfg.duplex.tdd.pattern1.nof_ul_slots = 7;
+  mac.step_data_sim(0, 4, cfg);
+  TESTASSERT(!mac.discard_data_sdu(4));
+  srsran::logical_channel_config_t lc = {};
+  lc.lcid                             = 4;
+  lc.lcg                              = 2;
+  lc.priority                         = 5;
+  TESTASSERT(mac.setup_lcid(lc) == SRSRAN_SUCCESS);
+  mac.step_data_sim(1, 4, cfg);
+  stack.run_tti(1);
+  TESTASSERT(mac.discard_data_sdu(4) && !mac.discard_data_sdu(1));
+  TESTASSERT(mac.sr_opportunity(3, 0, false, false));
+
+  mac_interface_phy_nr::mac_nr_grant_ul_t grant = {};
+  grant.rnti                                    = 0x4601;
+  grant.tti                                     = 3;
+  grant.tbs                                     = 100;
+  grant.nof_prb                                 = 6;
+  grant.nof_symbols                             = 14;
+  mac_interface_phy_nr::tb_action_ul_t action   = {};
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.payload->N_bytes == grant.tbs);
+  TESTASSERT(action.tb.cacheable && action.tb.measure_time);
+  TESTASSERT(!mac.sr_opportunity(4, 0, false, false));
+  srsran::mac_sch_pdu_nr pdu(true);
+  TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
+  TESTASSERT(pdu.get_num_subpdus() == 2);
+  TESTASSERT(pdu.get_subpdu(0).get_lcid() == srsran::mac_sch_subpdu_nr::SHORT_BSR);
+  TESTASSERT(pdu.get_subpdu(0).get_sbsr().lcg_id == 2 && pdu.get_subpdu(0).get_sbsr().buffer_size == 31);
+  TESTASSERT(pdu.get_subpdu(1).get_lcid() == srsran::mac_sch_subpdu_nr::PADDING);
+  TESTASSERT(pdu.get_subpdu(1).get_sdu_length() == grant.tbs - 3);
+  std::vector<uint8_t> first(action.tb.data(), action.tb.data() + grant.tbs);
+  TESTASSERT(std::any_of(first.begin() + 3, first.end(), [](uint8_t byte) { return byte != 0; }));
+
+  // A retransmission must preserve the original TB even if new RLC data became available.
+  rlc.write_sdu(4, 24);
+  grant.rv = 2;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && std::equal(first.begin(), first.end(), action.tb.data()));
+  TESTASSERT(action.tb.cacheable);
+  TESTASSERT(rlc.get_buffer_state(4) == 24);
+  grant.ndi = 1;
+  grant.rv  = 0;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && rlc.get_buffer_state(4) == 0);
+  TESTASSERT(!action.tb.cacheable && action.tb.measure_time);
+  pdu.init_rx(true);
+  TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
+  TESTASSERT(pdu.get_subpdu(0).get_lcid() == 4 && pdu.get_subpdu(0).get_sdu_length() == 24);
+  TESTASSERT(std::all_of(action.tb.data() + 2, action.tb.data() + 26, [](uint8_t b) { return b == 4; }));
+
+  // Exercise a second HARQ process with a transport block too large for an LTE byte buffer.
+  grant.pid = 1;
+  grant.tbs = 24000;
+  rlc.write_sdu(4, 16000);
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.large_payload && rlc.get_buffer_state(4) == 0);
+  pdu.init_rx(true);
+  TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
+  TESTASSERT(pdu.get_subpdu(0).get_sdu_length() + pdu.get_subpdu(1).get_sdu_length() == 16000);
+  TESTASSERT(pdu.get_subpdu(pdu.get_num_subpdus() - 1).get_lcid() == srsran::mac_sch_subpdu_nr::PADDING);
+  std::vector<uint8_t> large(action.tb.data(), action.tb.data() + grant.tbs);
+  grant.rv = 2;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && std::equal(large.begin(), large.end(), action.tb.data()));
+
+  // An in-flight wide grant still needs a valid MAC PDU after demand has been withdrawn.
+  mac.step_data_sim(2, 0, cfg);
+  stack.run_tti(2);
+  grant.ndi = 0;
+  grant.rv  = 0;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.large_payload && !action.tb.cacheable && !action.tb.measure_time);
+  pdu.init_rx(true);
+  TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
+  TESTASSERT(pdu.get_subpdu(0).get_sbsr().buffer_size == 0);
+  TESTASSERT(pdu.get_subpdu(1).get_lcid() == srsran::mac_sch_subpdu_nr::PADDING);
+  TESTASSERT(std::all_of(action.tb.data() + 3, action.tb.data() + grant.tbs, [](uint8_t b) { return b == 0; }));
+
+  // A smaller outstanding grant after loss of sync must not reuse the large TB during shutdown.
+  ++grant.sync_id;
+  grant.tbs = 96;
+  mac.new_grant_ul(0, grant, &action);
+  TESTASSERT(action.tb.enabled && action.tb.payload && action.tb.payload->N_bytes == grant.tbs);
+  TESTASSERT(!action.tb.large_payload && !action.tb.cacheable && !action.tb.measure_time);
+  pdu.init_rx(true);
+  TESTASSERT(pdu.unpack(action.tb.data(), grant.tbs) == SRSRAN_SUCCESS);
+  TESTASSERT(pdu.get_subpdu(pdu.get_num_subpdus() - 1).get_lcid() == srsran::mac_sch_subpdu_nr::PADDING);
+  mac.reset();
+  TESTASSERT(!mac.discard_data_sdu(4));
+  return SRSRAN_SUCCESS;
+}
+
 int main()
 {
 #if HAVE_PCAP
@@ -884,6 +1065,8 @@ int main()
 
   TESTASSERT(mac_nr_ul_periodic_bsr_test() == SRSRAN_SUCCESS);
   TESTASSERT(mac_nr_dl_retx_test() == SRSRAN_SUCCESS);
+  TESTASSERT(ul_harq_sync_loss_test() == SRSRAN_SUCCESS);
+  TESTASSERT(data_sim_grant_test() == SRSRAN_SUCCESS);
 
   srslog::flush();
 

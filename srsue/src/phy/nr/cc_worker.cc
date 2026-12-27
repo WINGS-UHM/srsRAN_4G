@@ -6,6 +6,7 @@
 #include "srsran/common/buffer_pool.h"
 #include "srsran/common/string_helpers.h"
 #include "srsran/srsran.h"
+#include <chrono>
 
 namespace srsue {
 namespace nr {
@@ -36,8 +37,16 @@ cc_worker::cc_worker(uint32_t cc_idx_, srslog::basic_logger& log, state& phy_sta
   }
 
   if (srsran_ue_ul_nr_init(&ue_ul, tx_buffer[0], &phy.args.ul) < SRSRAN_SUCCESS) {
-    ERROR("Error initiating UE DL NR");
+    ERROR("Error initiating UE UL NR");
     return;
+  }
+
+  if (phy.args.cache_ulsch) {
+    tx_cache = std::make_unique<ulsch_cache>();
+    if (!tx_cache->init()) {
+      logger.warning("Unable to allocate UL-SCH cache. Encoding every transport block.");
+      tx_cache.reset();
+    }
   }
 
   srsran_ssb_args_t ssb_args = {};
@@ -89,9 +98,13 @@ bool cc_worker::update_cfg(const srsran::phy_cfg_nr_t& new_config)
     logger.error("Error setting NR PDCCH configuration");
     return false;
   }
+  for (auto& estimator : ue_dl.dmrs_pdcch) {
+    estimator.enable_multipath = phy.args.dl_multipath;
+  }
 
   srsran_ssb_cfg_t ssb_cfg = cfg.get_ssb_cfg();
   ssb_cfg.srate_hz         = srsran_carrier_nr_fft_size(&cfg.carrier) * SRSRAN_SUBC_SPACING_NR(cfg.carrier.scs);
+  ssb_cfg.enable_multipath = phy.args.dl_multipath;
   if (srsran_ssb_set_cfg(&ssb, &ssb_cfg) < SRSRAN_SUCCESS) {
     logger.error("Error setting SSB configuration");
     return false;
@@ -594,10 +607,11 @@ bool cc_worker::work_ul(bool& tx_enable)
 
   srsran_uci_data_nr_t uci_data = {};
   uint32_t             pid      = 0;
+  uint32_t             sync_id  = 0;
 
   // Request grant to PHY state for this transmit TTI
   srsran_sch_cfg_nr_t pusch_cfg       = {};
-  bool                has_pusch_grant = phy.get_ul_pending_grant(ul_slot_cfg.idx, pusch_cfg, pid);
+  bool                has_pusch_grant = phy.get_ul_pending_grant(ul_slot_cfg.idx, pusch_cfg, pid, sync_id);
 
   // If PDSCH UL ACK is available, load into UCI
   if (has_ul_ack) {
@@ -638,6 +652,9 @@ bool cc_worker::work_ul(bool& tx_enable)
     mac_ul_grant.ndi                                     = pusch_cfg.grant.tb[0].ndi;
     mac_ul_grant.rv                                      = pusch_cfg.grant.tb[0].rv;
     mac_ul_grant.is_rar_grant                            = (pusch_cfg.grant.rnti_type == srsran_rnti_type_ra);
+    mac_ul_grant.nof_prb                                 = pusch_cfg.grant.nof_prb;
+    mac_ul_grant.nof_symbols                             = pusch_cfg.grant.L;
+    mac_ul_grant.sync_id                                 = sync_id;
     phy.stack->new_grant_ul(0, mac_ul_grant, &ul_action);
 
     // Don't process further if MAC can't provide PDU
@@ -654,13 +671,26 @@ bool cc_worker::work_ul(bool& tx_enable)
 
     // Setup data for encoding
     srsran_pusch_data_nr_t data = {};
-    data.payload[0]             = ul_action.tb.payload->msg;
+    data.payload[0]             = ul_action.tb.data();
     data.uci                    = uci_data.value;
 
     // Encode PUSCH transmission
-    if (srsran_ue_ul_nr_encode_pusch(&ue_ul, &ul_slot_cfg, &pusch_cfg, &data) < SRSRAN_SUCCESS) {
+    using clock = std::chrono::steady_clock;
+    auto  start = ul_action.tb.measure_time ? clock::now() : clock::time_point{};
+    auto* cache =
+        ul_action.tb.cacheable && tx_cache ? tx_cache->select(pusch_cfg.grant.tb[0], data.payload[0]) : nullptr;
+    ue_ul.pusch.sch.tx_cache = cache;
+    int result               = srsran_ue_ul_nr_encode_pusch(&ue_ul, &ul_slot_cfg, &pusch_cfg, &data);
+    ue_ul.pusch.sch.tx_cache = nullptr;
+    if (result < SRSRAN_SUCCESS) {
       ERROR("Encoding PUSCH");
       return false;
+    }
+    if (ul_action.tb.measure_time) {
+      phy.stack->pusch_encoded(ul_slot_cfg.idx,
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count(),
+                               cache != nullptr,
+                               cache && cache->hit);
     }
 
     tx_enable = true;
@@ -673,7 +703,7 @@ bool cc_worker::work_ul(bool& tx_enable)
       if (logger.debug.enabled()) {
         str_extra_t str_extra;
         srsran_sch_cfg_nr_info(&pusch_cfg, str_extra.data(), (uint32_t)str_extra.size());
-        logger.info(ul_action.tb.payload->msg,
+        logger.info(ul_action.tb.data(),
                     pusch_cfg.grant.tb[0].tbs / 8,
                     "PUSCH: cc=%d pid=%d %s tti_tx=%d\n%s",
                     cc_idx,
@@ -682,7 +712,7 @@ bool cc_worker::work_ul(bool& tx_enable)
                     ul_slot_cfg.idx,
                     str_extra.data());
       } else {
-        logger.info(ul_action.tb.payload->msg,
+        logger.info(ul_action.tb.data(),
                     pusch_cfg.grant.tb[0].tbs / 8,
                     "PUSCH: cc=%d pid=%d %s tti_tx=%d",
                     cc_idx,

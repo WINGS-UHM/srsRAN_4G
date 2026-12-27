@@ -6,8 +6,14 @@
 
 namespace srsue {
 namespace nr {
-sync_sa::sync_sa(srslog::basic_logger& logger_, worker_pool& workers_) :
-  logger(logger_), workers(workers_), slot_synchronizer(logger_), searcher(logger_), ta(logger_), srsran::thread("SYNC")
+sync_sa::sync_sa(srslog::basic_logger& logger_, worker_pool& workers_, const channel_pair& channels) :
+  srsran::thread("SYNC"),
+  logger(logger_),
+  workers(workers_),
+  ul_channel(channels.ul),
+  searcher(logger_),
+  slot_synchronizer(logger_, channels),
+  ta(logger_)
 {}
 
 sync_sa::~sync_sa()
@@ -322,7 +328,8 @@ void sync_sa::run_state_cell_camping()
 {
   // At 120 kHz a grant can be due four slots after PDCCH, halfway through a subframe.
   // Track the SSB once per subframe but deliver the samples to the workers in pairs of slots.
-  const bool     split    = scs == srsran_subcarrier_spacing_120kHz && slot_synchronizer.tracking();
+  const bool     tracking = slot_synchronizer.tracking();
+  const bool     split    = scs == srsran_subcarrier_spacing_120kHz && tracking;
   const uint32_t blocks   = split ? slots_per_sf / 2 : 1;
   const uint32_t fft_size = sf_sz / (15U * slots_per_sf);
   uint32_t       offset   = 0;
@@ -339,6 +346,11 @@ void sync_sa::run_state_cell_camping()
     rf_buffer.set_nof_samples(end - offset);
     rf_buffer.set(0, rx_buffer);
     if (!slot_synchronizer.run_camping(rf_buffer, last_rx_time, offset)) {
+      if (tracking && !slot_synchronizer.tracking()) {
+        // Drain the last synchronized workers before invalidating grants and ACKs tied to the old slot timing.
+        tti_semaphore.wait_all();
+        workers.clear_pending_grants(true);
+      }
       logger.error("SYNC: detected out-of-sync... skipping subframe ...");
       is_pending_tx_end = true;
       return;
@@ -429,6 +441,10 @@ void sync_sa::worker_end(const srsran::phy_common_interface::worker_context_t& w
 
   // Check if any worker had a transmission
   if (tx_enable) {
+    // Use the final timed TX timestamp, including timing advance.
+    if (ul_channel) {
+      ul_channel->apply(tx_buffer.get(0), tx_buffer.get_nof_samples(), tx_time.get(0));
+    }
     // Actual baseband transmission
     radio->tx(tx_buffer, tx_time);
   } else {
@@ -440,6 +456,13 @@ void sync_sa::worker_end(const srsran::phy_common_interface::worker_context_t& w
         if (!radio->get_is_start_of_burst()) {
           srsran::rf_buffer_t zeros_multi;
           zeros_multi.set_nof_samples(tx_buffer.get_nof_samples());
+          // Like LTE, pass continuous TX filler through the noise generator and the
+          // fading delay line. Reuse the idle worker buffer without starting a burst.
+          if (ul_channel && ul_channel->affects_silence() && tx_buffer.get(0)) {
+            zeros_multi.set(0, tx_buffer.get(0));
+            srsran_vec_cf_zero(zeros_multi.get(0), zeros_multi.get_nof_samples());
+            ul_channel->apply(zeros_multi.get(0), zeros_multi.get_nof_samples(), tx_time.get(0));
+          }
           radio->tx(zeros_multi, tx_time);
         }
       }

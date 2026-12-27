@@ -73,16 +73,18 @@ int ue::init(const all_args_t& args_)
   phy_args_nr.worker_cpu_mask      = args.phy.worker_cpu_mask;
   phy_args_nr.log                  = args.phy.log;
   phy_args_nr.store_pdsch_ko       = args.phy.nr_store_pdsch_ko;
+  phy_args_nr.cache_ulsch          = args.stack.mac_nr.data_sim.percent != 0;
   phy_args_nr.srate_hz             = args.rf.srate_hz;
 
   // init layers
   if (args.phy.nof_lte_carriers == 0) {
     // SA mode
-    phy_args_nr.tuning = args.nr_tuning;
+    phy_args_nr.tuning       = args.nr_tuning;
+    phy_args_nr.dl_multipath = args.nr_channels.dl && args.nr_channels.dl->has_fading();
     if (args.stack.rrc_nr.ssb_scs == srsran_subcarrier_spacing_120kHz) {
       phy_args_nr.ssb_min_scs = args.stack.rrc_nr.ssb_scs;
     }
-    std::unique_ptr<srsue::phy_nr_sa> nr_phy = std::unique_ptr<srsue::phy_nr_sa>(new srsue::phy_nr_sa("PHY-SA"));
+    auto nr_phy = std::make_unique<srsue::phy_nr_sa>("PHY-SA", args.nr_channels);
     if (!nr_phy) {
       srsran::console("Error creating NR PHY instance.\n");
       return SRSRAN_ERROR;

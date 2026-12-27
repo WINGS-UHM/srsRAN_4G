@@ -6,6 +6,8 @@
 
 #include "srsue/hdr/phy/phy_common.h"
 #include "state.h"
+#include "ulsch_cache.h"
+#include <memory>
 
 namespace srsue {
 namespace nr {
@@ -45,6 +47,7 @@ private:
   srsran_ssb_t                        ssb   = {};
   srsran_ue_dl_nr_t                   ue_dl = {};
   srsran_ue_ul_nr_t                   ue_ul = {};
+  std::unique_ptr<ulsch_cache>        tx_cache;
   srslog::basic_logger&               logger;
 
   // Methods for DCI blind search

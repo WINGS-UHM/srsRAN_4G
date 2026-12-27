@@ -50,14 +50,15 @@ int main()
   rx_slot.idx               = 20477;
   ue_state.set_ul_pending_grant(cfg, rx_slot, rar);
 
-  srsran_sch_cfg_nr_t pusch = {};
-  uint32_t            pid   = 0;
-  TESTASSERT(!ue_state.get_ul_pending_grant(3, pusch, pid));
-  TESTASSERT(ue_state.get_ul_pending_grant(4, pusch, pid));
-  TESTASSERT(pusch.grant.k == 7);
+  srsran_sch_cfg_nr_t pusch   = {};
+  uint32_t            pid     = 0;
+  uint32_t            sync_id = 0;
+  TESTASSERT(!ue_state.get_ul_pending_grant(3, pusch, pid, sync_id));
+  TESTASSERT(ue_state.get_ul_pending_grant(4, pusch, pid, sync_id));
+  TESTASSERT(pusch.grant.k == 7 && sync_id == 0);
   TESTASSERT(pusch.grant.rnti == rar.ctx.rnti);
   TESTASSERT(pusch.grant.nof_prb == 3);
-  TESTASSERT(!ue_state.get_ul_pending_grant(4, pusch, pid));
+  TESTASSERT(!ue_state.get_ul_pending_grant(4, pusch, pid, sync_id));
   // A 60 kHz data BWP has four slots per millisecond. Grants and feedback wrap at SFN 1024.
   cfg.carrier.scs               = srsran_subcarrier_spacing_60kHz;
   cfg.carrier.nof_prb           = 24;
@@ -72,7 +73,7 @@ int main()
   grant.freq_domain_assigment   = 50;
   grant.pid                     = 7;
   ue_state.set_ul_pending_grant(cfg, rx_slot, grant);
-  TESTASSERT(ue_state.get_ul_pending_grant(5, pusch, pid));
+  TESTASSERT(ue_state.get_ul_pending_grant(5, pusch, pid, sync_id));
   TESTASSERT(pid == 7 && pusch.grant.k == 8 && pusch.grant.nof_prb == 3);
   TESTASSERT(slot_add(cfg.carrier.scs, 40959, tx_delay_slots(cfg.carrier.scs)) == 4);
   TESTASSERT(4 * ta_step_sec(cfg.carrier.scs) == ta_step_sec(srsran_subcarrier_spacing_15kHz));
@@ -85,7 +86,15 @@ int main()
   ue_state.set_pending_ack(cfg.carrier.scs, rx_slot.idx, resource, true);
   ue_state.set_ul_pending_grant(cfg, rx_slot, grant);
   ue_state.clear_pending_grants();
-  TESTASSERT(!ue_state.get_pending_ack(5, ack) && !ue_state.get_ul_pending_grant(5, pusch, pid));
+  TESTASSERT(!ue_state.get_pending_ack(5, ack) && !ue_state.get_ul_pending_grant(5, pusch, pid, sync_id));
+  // Clearing a pending grant on reconfiguration does not imply loss of sync.
+  ue_state.set_ul_pending_grant(cfg, rx_slot, grant);
+  TESTASSERT(ue_state.get_ul_pending_grant(5, pusch, pid, sync_id) && sync_id == 0);
+  ue_state.set_pending_ack(cfg.carrier.scs, rx_slot.idx, resource, true);
+  ue_state.set_ul_pending_grant(cfg, rx_slot, grant);
+  ue_state.clear_pending_grants(true);
+  TESTASSERT(!ue_state.get_pending_ack(5, ack) && !ue_state.get_ul_pending_grant(5, pusch, pid, sync_id));
+
   // Two K2 values separated by 20 slots must both survive. Skipped slots cannot leave stale grants or ACKs.
   cfg.pusch.common_time_ra[0].k = 28;
   grant.pid                     = 8;
@@ -93,9 +102,9 @@ int main()
   cfg.pusch.common_time_ra[0].k = 8;
   grant.pid                     = 7;
   ue_state.set_ul_pending_grant(cfg, rx_slot, grant);
-  TESTASSERT(!ue_state.get_ul_pending_grant(69, pusch, pid));
-  TESTASSERT(ue_state.get_ul_pending_grant(5, pusch, pid) && pid == 7);
-  TESTASSERT(ue_state.get_ul_pending_grant(25, pusch, pid) && pid == 8);
+  TESTASSERT(!ue_state.get_ul_pending_grant(69, pusch, pid, sync_id));
+  TESTASSERT(ue_state.get_ul_pending_grant(5, pusch, pid, sync_id) && pid == 7 && sync_id == 1);
+  TESTASSERT(ue_state.get_ul_pending_grant(25, pusch, pid, sync_id) && pid == 8 && sync_id == 1);
   ue_state.set_pending_ack(cfg.carrier.scs, rx_slot.idx, resource, true);
   TESTASSERT(!ue_state.get_pending_ack(69, ack));
   ue_state.set_pending_ack(cfg.carrier.scs, 61, resource, true);
@@ -108,7 +117,7 @@ int main()
   rx_slot.idx                   = 81917;
   grant.freq_domain_assigment   = 66;
   ue_state.set_ul_pending_grant(cfg, rx_slot, grant);
-  TESTASSERT(ue_state.get_ul_pending_grant(1, pusch, pid));
+  TESTASSERT(ue_state.get_ul_pending_grant(1, pusch, pid, sync_id));
   TESTASSERT(pusch.grant.nof_prb == 3 && pusch.grant.k == 4 && pid == 7);
   TESTASSERT(slot_add(cfg.carrier.scs, 81919, tx_delay_slots(cfg.carrier.scs)) == 2);
   TESTASSERT(8 * ta_step_sec(cfg.carrier.scs) == ta_step_sec(srsran_subcarrier_spacing_15kHz));

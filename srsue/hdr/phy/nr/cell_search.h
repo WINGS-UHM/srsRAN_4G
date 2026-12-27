@@ -26,6 +26,7 @@ public:
     srsran_ssb_pattern_t        ssb_pattern;
     srsran_duplex_mode_t        duplex_mode;
     uint32_t                    duration_ms = 100;
+    bool                        enable_multipath = false;
   };
 
   struct ret_t {

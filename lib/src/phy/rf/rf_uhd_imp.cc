@@ -98,9 +98,9 @@ static const double RF_UHD_IMP_TIMED_COMMAND_DELAY_S = 0.1;
 static const double RF_UHD_IMP_TRX_TIMEOUT_S = 0.5;
 
 /**
- * Receive asynchronous message receiver timeout
+ * Blocking receive timeout for asynchronous TX events in fast recovery mode.
  */
-static const double RF_UHD_IMP_ASYNCH_MSG_TIMEOUT_S = 0.0;
+static const double RF_UHD_IMP_FAST_ASYNC_TIMEOUT_S = 0.001;
 
 /**
  * Asynchronous message receiver sleep time
@@ -113,9 +113,10 @@ static const std::chrono::milliseconds RF_UHD_IMP_ASYNCH_MSG_SLEEP_MS = std::chr
 static const uint32_t RF_UHD_IMP_MAX_RX_TRIALS = 100;
 
 /**
- * Timeout for end of burst ack.
+ * Timeout for the end-of-burst ACK. Limit fast recovery to one radio frame if the ACK is lost.
  */
 static const double RF_UHD_IMP_WAIT_EOB_ACK_TIMEOUT_S = 2.0;
+static const double RF_UHD_IMP_FAST_EOB_ACK_TIMEOUT_S = 0.01;
 
 struct rf_uhd_handler_t {
   size_t id;
@@ -141,7 +142,9 @@ struct rf_uhd_handler_t {
   srsran_rf_error_handler_t                 uhd_error_handler     = nullptr;
   void*                                     uhd_error_handler_arg = nullptr;
   std::atomic<rf_uhd_imp_underflow_state_t> tx_state              = {RF_UHD_IMP_TX_STATE_START_BURST};
-  uhd::time_spec_t                          eob_ack_timeout       = {}; //< Set when a Underflow/Late happens
+  uhd::time_spec_t                          eob_ack_timeout       = {}; ///< Deadline for the EOB ACK in radio time
+  bool                                      fast_tx_recovery      = false;
+  bool                                      flush_rx_on_eob       = true;
 
   double current_master_clock = 0.0;
 
@@ -189,12 +192,28 @@ void suppress_handler(const char* x)
 static std::array<cf_t, 64 * 1024> zero_mem  = {}; // For transmitting zeros
 static std::array<cf_t, 64 * 1024> dummy_mem = {}; // For receiving
 
+static void request_end_of_burst(rf_uhd_handler_t* h, bool is_rx, const uhd::time_spec_t& time_spec = {})
+{
+  std::lock_guard<std::mutex> lock(h->tx_mutex);
+  // In fast mode additional late packets from the same burst must not keep extending the deadline.
+  if (!is_rx && (!h->fast_tx_recovery || h->tx_state == RF_UHD_IMP_TX_STATE_BURST)) {
+    h->eob_ack_timeout =
+        time_spec + (h->fast_tx_recovery ? RF_UHD_IMP_FAST_EOB_ACK_TIMEOUT_S : RF_UHD_IMP_WAIT_EOB_ACK_TIMEOUT_S);
+  }
+
+  if (h->tx_state == RF_UHD_IMP_TX_STATE_BURST) {
+    // A TX underflow or late packet does not invalidate samples pending on the RX stream.
+    h->flush_rx_on_eob = is_rx || !h->fast_tx_recovery;
+    h->tx_state        = RF_UHD_IMP_TX_STATE_END_OF_BURST;
+  } else if (is_rx && h->tx_state == RF_UHD_IMP_TX_STATE_END_OF_BURST) {
+    // Preserve RX recovery if an overflow or late RX command follows a TX error.
+    h->flush_rx_on_eob = true;
+  }
+}
+
 static void log_overflow(rf_uhd_handler_t* h)
 {
-  std::unique_lock<std::mutex> lock(h->tx_mutex);
-  if (h->tx_state == RF_UHD_IMP_TX_STATE_BURST) {
-    h->tx_state = RF_UHD_IMP_TX_STATE_END_OF_BURST;
-  }
+  request_end_of_burst(h, true);
 
   if (h->uhd_error_handler != nullptr) {
     srsran_rf_error_t error;
@@ -204,12 +223,9 @@ static void log_overflow(rf_uhd_handler_t* h)
   }
 }
 
-static void log_late(rf_uhd_handler_t* h, bool is_rx)
+static void log_late(rf_uhd_handler_t* h, bool is_rx, const uhd::time_spec_t& time_spec = {})
 {
-  std::unique_lock<std::mutex> lock(h->tx_mutex);
-  if (h->tx_state == RF_UHD_IMP_TX_STATE_BURST) {
-    h->tx_state = RF_UHD_IMP_TX_STATE_END_OF_BURST;
-  }
+  request_end_of_burst(h, is_rx, time_spec);
 
   if (h->uhd_error_handler != nullptr) {
     srsran_rf_error_t error;
@@ -221,15 +237,9 @@ static void log_late(rf_uhd_handler_t* h, bool is_rx)
 }
 
 #if HAVE_ASYNC_THREAD
-static void log_underflow(rf_uhd_handler_t* h)
+static void log_underflow(rf_uhd_handler_t* h, const uhd::time_spec_t& time_spec)
 {
-  {
-    std::lock_guard<std::mutex> tx_lock(h->tx_mutex);
-    // Flag underflow
-    if (h->tx_state == RF_UHD_IMP_TX_STATE_BURST) {
-      h->tx_state = RF_UHD_IMP_TX_STATE_END_OF_BURST;
-    }
-  }
+  request_end_of_burst(h, false, time_spec);
   if (h->uhd_error_handler != nullptr) {
     srsran_rf_error_t error;
     bzero(&error, sizeof(srsran_rf_error_t));
@@ -256,6 +266,7 @@ static void* async_thread(void* h)
   uhd::async_metadata_t md                = {};
   uhd::time_spec_t      last_underflow_ts = {};
   uhd::time_spec_t      last_late_ts      = {};
+  const double          timeout           = handler->fast_tx_recovery ? RF_UHD_IMP_FAST_ASYNC_TIMEOUT_S : 0.0;
 
   while (handler->async_thread_running) {
     std::unique_lock<std::mutex> lock(handler->async_mutex);
@@ -268,7 +279,8 @@ static void* async_thread(void* h)
 
     if (handler->uhd->is_tx_ready()) {
       lock.unlock();
-      if (handler->uhd->recv_async_msg(md, RF_UHD_IMP_ASYNCH_MSG_TIMEOUT_S, valid) != UHD_ERROR_NONE) {
+      // A blocking receive wakes as soon as the EOB ACK arrives, even when the queue was previously empty.
+      if (handler->uhd->recv_async_msg(md, timeout, valid) != UHD_ERROR_NONE) {
         return nullptr;
       }
 
@@ -277,15 +289,13 @@ static void* async_thread(void* h)
         if (event_code == uhd::async_metadata_t::EVENT_CODE_UNDERFLOW ||
             event_code == uhd::async_metadata_t::EVENT_CODE_UNDERFLOW_IN_PACKET) {
           if (md.time_spec != last_underflow_ts) {
-            last_underflow_ts        = md.time_spec;
-            handler->eob_ack_timeout = md.time_spec + RF_UHD_IMP_WAIT_EOB_ACK_TIMEOUT_S;
-            log_underflow(handler);
+            last_underflow_ts = md.time_spec;
+            log_underflow(handler, md.time_spec);
           }
         } else if (event_code == uhd::async_metadata_t::EVENT_CODE_TIME_ERROR) {
           if (md.time_spec != last_late_ts) {
-            last_late_ts             = md.time_spec;
-            handler->eob_ack_timeout = md.time_spec + RF_UHD_IMP_WAIT_EOB_ACK_TIMEOUT_S;
-            log_late(handler, false);
+            last_late_ts = md.time_spec;
+            log_late(handler, false, md.time_spec);
           }
         } else if (event_code == uhd::async_metadata_t::EVENT_CODE_BURST_ACK) {
           // Makes sure next block will be start of burst
@@ -296,7 +306,7 @@ static void* async_thread(void* h)
         } else {
           ERROR("UHD unhandled event code %d", event_code);
         }
-      } else {
+      } else if (!handler->fast_tx_recovery) {
         std::this_thread::sleep_for(RF_UHD_IMP_ASYNCH_MSG_SLEEP_MS);
       }
     }
@@ -660,6 +670,14 @@ static int uhd_init(rf_uhd_handler_t* handler, char* args, uint32_t nof_channels
   if (device_addr.has_key("silent")) {
     device_addr.pop("silent");
     start_async_thread = false;
+  }
+  if (device_addr.has_key("tx_recovery")) {
+    const std::string mode = device_addr.pop("tx_recovery");
+    if (mode != "fast" && mode != "default") {
+      ERROR("Invalid tx_recovery value '%s' (expected default or fast)", mode.c_str());
+      return SRSRAN_ERROR;
+    }
+    handler->fast_tx_recovery = mode == "fast";
   }
 #endif
 
@@ -1465,7 +1483,7 @@ int rf_uhd_send_timed_multi(void*  h,
       }
 
       // Flush receiver only if allowed
-      if (RF_UHD_IMP_PROHIBITED_EOB_FLUSH.count(handler->devname) == 0) {
+      if (handler->flush_rx_on_eob && RF_UHD_IMP_PROHIBITED_EOB_FLUSH.count(handler->devname) == 0) {
         // Avoid holding the tx lock while in the rf_uhd_flush_buffer function to avoid potential deadlocks.
         lock.unlock();
         rf_uhd_flush_buffer(h);
@@ -1474,9 +1492,9 @@ int rf_uhd_send_timed_multi(void*  h,
       return SRSRAN_ERROR;
     }
 
-    // If the state is waiting for EOB ACK and the metadata of the current packet has passed the timeout, then start the
-    // burst
-    if (handler->tx_state == RF_UHD_IMP_TX_STATE_WAIT_EOB_ACK and md.time_spec >= handler->eob_ack_timeout) {
+    // In fast mode restart at a block boundary so that a timeout cannot transmit just the tail of a slot.
+    if (handler->tx_state == RF_UHD_IMP_TX_STATE_WAIT_EOB_ACK && md.time_spec >= handler->eob_ack_timeout &&
+        (!handler->fast_tx_recovery || n == 0)) {
       Info("Tx while waiting for EOB, timed out... " << md.time_spec.get_real_secs()
                                                      << " >= " << handler->eob_ack_timeout.get_real_secs()
                                                      << ". Starting new burst...");

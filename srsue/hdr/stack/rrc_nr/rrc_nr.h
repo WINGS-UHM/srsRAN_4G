@@ -102,6 +102,7 @@ public:
   // NAS interface
   int      write_sdu(srsran::unique_byte_buffer_t sdu);
   bool     is_connected();
+  const srsran::phy_cfg_nr_t& get_phy_cfg() const { return phy_cfg; }
   int      connection_request(srsran::nr_establishment_cause_t cause, srsran::unique_byte_buffer_t sdu);
   uint16_t get_mcc();
   uint16_t get_mnc();

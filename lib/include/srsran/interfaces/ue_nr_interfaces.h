@@ -94,6 +94,9 @@ public:
     uint8_t  ndi;          // Raw new data indicator extracted from DCI
     uint8_t  rv;           // Redundancy Version
     bool     is_rar_grant; // True if grant comes from RAR
+    uint32_t nof_prb;      // Scheduled PUSCH allocation
+    uint32_t nof_symbols;
+    uint32_t sync_id;      // Changes when the UE loses downlink synchronization
   } mac_nr_grant_ul_t;
 
   /// For UL, payload buffer remains in MAC
@@ -102,6 +105,10 @@ public:
     uint32_t                rv;
     srsran::byte_buffer_t*  payload;
     srsran_softbuffer_tx_t* softbuffer;
+    uint8_t*                large_payload; ///< HARQ storage when TBS exceeds the byte buffer.
+    bool                    cacheable;     ///< The TB contains simulated padding and no RLC data.
+    bool                    measure_time;
+    uint8_t*                data() const { return payload ? payload->msg : large_payload; }
   } tb_ul_t;
 
   /// Struct provided by MAC with all necessary information for PHY
@@ -147,6 +154,7 @@ public:
    * @param action Pointer to the TB action to be filled by MAC
    */
   virtual void new_grant_ul(const uint32_t cc_idx, const mac_nr_grant_ul_t& grant, tb_action_ul_t* action) = 0;
+  virtual void pusch_encoded(uint32_t slot, uint64_t duration_ns, bool cacheable, bool hit) {}
 
   /**
    * @brief Indicate the successful transmission of a PRACH.
@@ -217,6 +225,8 @@ struct phy_args_nr_t {
   std::set<uint32_t>     fixed_sr              = {1};
   uint32_t               fix_wideband_cqi      = 15; ///< Set to a non-zero value for fixing the wide-band CQI report
   bool                   store_pdsch_ko        = false;
+  bool                   cache_ulsch           = false; ///< Allocate worker-local buffers for simulated uplink data.
+  bool                   dl_multipath          = false; ///< Retry weak control channels during DL fading emulation.
   float                  trs_epre_ema_alpha    = 0.1f; ///< EPRE measurement exponential average alpha
   float                  trs_rsrp_ema_alpha    = 0.1f; ///< RSRP measurement exponential average alpha
   float                  trs_sinr_ema_alpha    = 0.1f; ///< SINR measurement exponential average alpha

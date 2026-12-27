@@ -10,6 +10,7 @@
 #include "srsran/phy/utils/bit.h"
 #include "srsran/phy/utils/debug.h"
 #include "srsran/phy/utils/vector.h"
+#include <string.h>
 
 #define SCH_INFO_TX(...) INFO("SCH Tx: " __VA_ARGS__)
 #define SCH_INFO_RX(...) INFO("SCH Rx: " __VA_ARGS__)
@@ -205,6 +206,7 @@ int srsran_sch_nr_init_tx(srsran_sch_nr_t* q, const srsran_sch_nr_args_t* args)
     return ret;
   }
 
+  q->tx_cache                             = NULL;
   srsran_ldpc_encoder_type_t encoder_type = SRSRAN_LDPC_ENCODER_C;
 
 #ifdef LV_HAVE_AVX512
@@ -443,8 +445,19 @@ static inline int sch_nr_encode(srsran_sch_nr_t*        q,
     return SRSRAN_ERROR;
   }
 
-  // Calculate TB CRC
-  uint32_t checksum_tb = srsran_crc_checksum_byte(crc_tb, data, tb->tbs);
+  // TBS and base graph determine segmentation, lifting size and filler bits. Compare the full
+  // transport block, including any MAC CEs. RV, UCI and the rate-matched length may change.
+  srsran_sch_nr_tx_cache_t* cache     = q->tx_cache;
+  bool                      cacheable = cache && tb->tbs > 0 && tb->tbs % 8 == 0 && tb->tbs / 8 <= sizeof(cache->data);
+  bool reuse = cacheable && cache->softbuffer == tb->softbuffer.tx && cache->tbs == tb->tbs && cache->bg == cfg.bg &&
+               memcmp(data, cache->data, tb->tbs / 8) == 0;
+  if (cache) {
+    cache->hit = reuse;
+    if (!reuse) {
+      cache->softbuffer = NULL;
+    }
+  }
+  uint32_t checksum_tb = reuse ? 0 : srsran_crc_checksum_byte(crc_tb, data, tb->tbs);
   if (SRSRAN_DEBUG_ENABLED && get_srsran_verbose_level() >= SRSRAN_VERBOSE_DEBUG && !is_handler_registered()) {
     DEBUG("tb=");
     srsran_vec_fprint_byte(stdout, data, tb->tbs / 8);
@@ -460,8 +473,8 @@ static inline int sch_nr_encode(srsran_sch_nr_t*        q,
       return SRSRAN_ERROR;
     }
 
-    // If data provided, encode and store in RM circular buffer
-    if (data != NULL) {
+    // Rate matching below runs on every transmission, including a cache hit.
+    if (!reuse) {
       uint32_t cb_len = cfg.Kp - cfg.L_cb;
 
       // If it is the last segment...
@@ -499,7 +512,9 @@ static inline int sch_nr_encode(srsran_sch_nr_t*        q,
       }
 
       // Encode code block
-      srsran_ldpc_encoder_encode(encoder, q->temp_cb, rm_buffer, cfg.Kr);
+      if (srsran_ldpc_encoder_encode(encoder, q->temp_cb, rm_buffer, cfg.Kr) < SRSRAN_SUCCESS) {
+        return SRSRAN_ERROR;
+      }
 
       if (SRSRAN_DEBUG_ENABLED && get_srsran_verbose_level() >= SRSRAN_VERBOSE_DEBUG && !is_handler_registered()) {
         DEBUG("encoded=");
@@ -530,6 +545,12 @@ static inline int sch_nr_encode(srsran_sch_nr_t*        q,
     output_ptr += E;
   }
 
+  if (cacheable && !reuse) {
+    memcpy(cache->data, data, tb->tbs / 8);
+    cache->tbs        = tb->tbs;
+    cache->bg         = cfg.bg;
+    cache->softbuffer = tb->softbuffer.tx;
+  }
   return SRSRAN_SUCCESS;
 }
 
